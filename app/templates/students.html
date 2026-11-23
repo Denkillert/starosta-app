@@ -135,34 +135,68 @@
   </section>
 {% endif %}
 
-{% if ctx.is_staff and subjects %}
+{% if ctx.is_staff and subject_groups %}
   <section class="card" id="subjects">
     <div class="card-head">
       <h2 class="card-title">Учёт пропусков по предметам</h2>
-      <span class="muted small">{{ subjects|length }}</span>
+      <span class="muted small">{{ subject_groups|length }}</span>
     </div>
     <p class="muted small">
-      Предмет можно исключить из расчёта посещаемости — например,
-      «Информационный час». Пары останутся в расписании, но пропуски по ним
-      не попадут в журнал, статистику и ведомости. На другие группы настройка
-      не влияет.
+      Предмет можно исключить целиком — например, «Информационный час». Если у
+      предмета несколько преподавателей, можно оставить основной поток и не
+      учитывать только один — например, физкультуру-факультатив. Пары останутся
+      в расписании, но пропуски по ним не попадут в журнал, статистику и
+      ведомости. На другие группы настройка не влияет.
     </p>
     <div class="subject-settings">
-      {% for subject in subjects %}
-        {% set is_excluded = subject.id in excluded_subject_ids %}
-        <div class="subject-setting {{ 'is-excluded' if is_excluded }}">
-          <span class="subject-setting-name">{{ subject.name }}</span>
-          {% if is_excluded %}
-            <span class="badge muted">не учитывается</span>
+      {% for item in subject_groups %}
+        {% set subject_excluded = item.id in excluded_subject_ids %}
+        {% set ns = namespace(excluded_teachers=[]) %}
+        {% for teacher in item.teachers %}
+          {% if (item.id, teacher) in excluded_teacher_pairs %}
+            {% set ns.excluded_teachers = ns.excluded_teachers + [teacher] %}
           {% endif %}
-          <form method="post" action="/actions/subjects/{{ subject.id }}/exclusion">
+        {% endfor %}
+        <div class="subject-setting {{ 'is-excluded' if subject_excluded }}">
+          <span class="subject-setting-name">{{ item.name }}</span>
+          {% if subject_excluded %}
+            <span class="badge muted">весь предмет</span>
+          {% elif ns.excluded_teachers %}
+            <span class="badge muted">не учтён: {{ ns.excluded_teachers|join(', ') }}</span>
+          {% endif %}
+          <form method="post" action="/actions/subjects/{{ item.id }}/exclusion">
             <input type="hidden" name="group" value="{{ ctx.group.id }}">
-            <input type="hidden" name="excluded" value="{{ '0' if is_excluded else '1' }}">
+            <input type="hidden" name="excluded" value="{{ '0' if subject_excluded else '1' }}">
             <button class="btn btn-ghost btn-sm" type="submit">
-              {{ 'Учитывать' if is_excluded else 'Не учитывать' }}
+              {{ 'Учитывать' if subject_excluded else 'Не учитывать предмет' }}
             </button>
           </form>
         </div>
+        {% if not subject_excluded and item.teachers|length > 1 %}
+          <details class="subject-teachers" {% if ns.excluded_teachers %}open{% endif %}>
+            <summary>
+              По преподавателям
+              {% if 'Факультатив' in item.teachers %} · есть факультатив{% endif %}
+            </summary>
+            {% for teacher in item.teachers %}
+              {% set teacher_excluded = teacher in ns.excluded_teachers %}
+              <div class="subject-setting subject-setting-child {{ 'is-excluded' if teacher_excluded }}">
+                <span class="subject-setting-name">— {{ teacher }}</span>
+                {% if teacher_excluded %}
+                  <span class="badge muted">не учитывается</span>
+                {% endif %}
+                <form method="post" action="/actions/subjects/{{ item.id }}/teachers/exclusion">
+                  <input type="hidden" name="group" value="{{ ctx.group.id }}">
+                  <input type="hidden" name="teacher" value="{{ teacher }}">
+                  <input type="hidden" name="excluded" value="{{ '0' if teacher_excluded else '1' }}">
+                  <button class="btn btn-ghost btn-sm" type="submit">
+                    {{ 'Учитывать' if teacher_excluded else 'Не учитывать' }}
+                  </button>
+                </form>
+              </div>
+            {% endfor %}
+          </details>
+        {% endif %}
       {% endfor %}
     </div>
   </section>

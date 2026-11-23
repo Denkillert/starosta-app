@@ -15,6 +15,9 @@ def test_dashboard_renders(api_client):
     assert response.status_code == 200, response.text
     assert "Староста" in response.text
     assert "Пары сегодня" in response.text
+    # Настройка учёта пропусков должна быть доступна старосте с главной.
+    assert "Учёт пропусков" in response.text
+    assert "#subjects" in response.text
 
 
 def test_proxied_request_requires_telegram_auth(api_client):
@@ -56,6 +59,12 @@ def test_documents_page_and_form(api_client):
     assert "Справка" in form.text
     assert "Разрешение" not in form.text
     assert "Студент" in form.text
+
+    statement = api_client.get("/documents/new", params={"type": "statement"})
+    assert statement.status_code == 200, statement.text
+    assert "Дата заявления" in statement.text
+    assert "На рассмотрении" not in statement.text
+    assert "одобрение не требуется" in statement.text
 
 
 def test_web_attendance_form(api_client, seeded):
@@ -240,6 +249,111 @@ def test_attendance_action_targets_group_from_form(api_client, seeded, session_f
     assert entry["status"] == "absent"
 
 
+def test_student_sees_only_personal_stats_and_no_documents(
+    client, seeded, session_factory
+):
+    from app.constants import MemberStatus, Role
+    from app.models import Membership
+    from app.services.groups import ensure_user
+
+    telegram_id = 555001
+    with session_factory() as db:
+        user = ensure_user(
+            db, telegram_id=telegram_id, full_name="Студент Тестовый"
+        )
+        membership = Membership(
+            group_id=seeded["group_id"],
+            user_id=user.id,
+            full_name="Студент Тестовый",
+            role=Role.STUDENT,
+            status=MemberStatus.ACTIVE,
+        )
+        db.add(membership)
+        db.commit()
+        own_name = membership.full_name
+        others = [
+            db.get(Membership, member_id).full_name
+            for member_id in seeded["members"]
+        ]
+
+    headers = {"x-telegram-id": str(telegram_id)}
+    page = client.get("/stats", headers=headers)
+    assert page.status_code == 200, page.text
+    assert own_name in page.text
+    assert all(name not in page.text for name in others)
+    assert "Моя статистика" in page.text
+    assert "/documents" not in page.text
+
+    documents = client.get("/documents", headers=headers, follow_redirects=False)
+    assert documents.status_code == 303
+    assert "/stats" in documents.headers["location"]
+    assert "err=" in documents.headers["location"]
+
+    students = client.get("/students", headers=headers, follow_redirects=False)
+    assert students.status_code == 303
+    assert "/stats" in students.headers["location"]
+
+    csv_response = client.get("/stats.csv", headers=headers)
+    assert csv_response.status_code == 200
+    assert own_name in csv_response.text
+    assert all(name not in csv_response.text for name in others)
+
+
+def test_staff_can_exclude_only_elective_teacher(api_client, seeded, session_factory):
+    """Физкультура-факультатив исключается отдельно от основного потока."""
+    with session_factory() as db:
+        subject = db.scalar(
+            select(Subject).where(Subject.name == "Физическая культура")
+        )
+        assert subject is not None
+        subject_id = subject.id
+
+    page = api_client.get("/students")
+    assert page.status_code == 200
+    assert "Факультатив" in page.text
+    assert "Снитко Алина Николаевна" in page.text
+
+    response = api_client.post(
+        f"/actions/subjects/{subject_id}/teachers/exclusion",
+        data={
+            "group": seeded["group_id"],
+            "teacher": "Факультатив",
+            "excluded": "1",
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    assert "msg" in response.headers["location"]
+
+    with session_factory() as db:
+        pairs = attendance_service.excluded_teacher_pairs(db, seeded["group_id"])
+        assert (subject_id, "Факультатив") in pairs
+        # Сам предмет не исключён: обычная физкультура продолжает учитываться.
+        assert subject_id not in attendance_service.excluded_subject_ids(
+            db, seeded["group_id"]
+        )
+
+    page = api_client.get("/students")
+    assert page.status_code == 200
+    assert "не учитывается" in page.text
+    assert "Факультатив" in page.text
+
+    response = api_client.post(
+        f"/actions/subjects/{subject_id}/teachers/exclusion",
+        data={
+            "group": seeded["group_id"],
+            "teacher": "Факультатив",
+            "excluded": "0",
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    with session_factory() as db:
+        assert attendance_service.excluded_teacher_pairs(
+            db, seeded["group_id"]
+        ) == set()
+
+
 def test_staff_can_exclude_subject_from_absence(api_client, seeded, session_factory):
     from app.models import User
     from app.services import groups as groups_service
@@ -274,7 +388,7 @@ def test_staff_can_exclude_subject_from_absence(api_client, seeded, session_fact
     page = api_client.get("/students")
     assert page.status_code == 200
     assert "Информационный час" in page.text
-    assert "не учитывается" in page.text
+    assert "весь предмет" in page.text
 
     response = api_client.post(
         f"/actions/subjects/{subject_id}/exclusion",

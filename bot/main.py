@@ -242,12 +242,23 @@ def _journal_text(group_id: int, day) -> str:
         return "\n".join(lines)
 
 
-def _stats_text(group_id: int) -> str:
+def _stats_text(group_id: int, membership_id: int | None = None) -> str:
     today = today_local()
     with SessionLocal() as db:
         stats = attendance_service.summary(db, group_id, today.replace(day=1), today)
+        if membership_id is not None:
+            stats = [item for item in stats if item.member.id == membership_id]
         totals = attendance_service.totals(stats)
     percent = totals["percent"]
+    if membership_id is not None:
+        lines = [
+            "<b>Моя посещаемость за месяц</b>",
+            (
+                f"Посещаемость: {percent}% · был {totals['attended']} · "
+                f"пропуск {totals['absent']} · уваж. {totals['excused']}"
+            ),
+        ]
+        return "\n".join(lines)
     lines = [
         "<b>Посещаемость за месяц</b>",
         (
@@ -267,21 +278,13 @@ def _stats_text(group_id: int) -> str:
     return "\n".join(lines)
 
 
-def _documents_text(group_id: int, telegram_id: int) -> str:
+def _documents_text(group_id: int) -> str:
     with SessionLocal() as db:
-        membership = membership_for_telegram(db, telegram_id, group_id)
-        if membership is None:
-            return "Группа не найдена."
-        items = documents_service.list_documents(db, group_id, limit=30)
-        visible = [
-            document
-            for document in items
-            if documents_service.can_view(document, membership)
-        ][:5]
-        if not visible:
+        items = documents_service.list_documents(db, group_id, limit=5)
+        if not items:
             return "<b>Документы</b>\nПока ничего нет."
         lines = ["<b>Последние документы</b>"]
-        for document in visible:
+        for document in items:
             date = document.issued_at.strftime("%d.%m") if document.issued_at else "—"
             lines.append(
                 f"• {date} · {DocType.LABELS.get(document.type, document.type)}: "
@@ -440,7 +443,11 @@ async def cmd_stats(message: Message) -> None:
     if not info:
         await message.answer(_no_group_text())
         return
-    text = await asyncio.to_thread(_stats_text, info["group_id"])
+    text = await asyncio.to_thread(
+        _stats_text,
+        info["group_id"],
+        None if info["role"] in Role.STAFF else info["membership_id"],
+    )
     await message.answer(text)
 
 
@@ -450,9 +457,13 @@ async def cmd_documents(message: Message) -> None:
     if not info:
         await message.answer(_no_group_text())
         return
-    text = await asyncio.to_thread(
-        _documents_text, info["group_id"], message.from_user.id
-    )
+    if info["role"] not in Role.STAFF:
+        await message.answer(
+            "Документы доступны старосте и заместителю. "
+            "Свои пропуски можно посмотреть в разделе «Статистика»."
+        )
+        return
+    text = await asyncio.to_thread(_documents_text, info["group_id"])
     await message.answer(text, reply_markup=_app_keyboard())
 
 

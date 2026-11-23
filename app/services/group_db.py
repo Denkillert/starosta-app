@@ -24,6 +24,7 @@ from ..models import (
     Document,
     Group,
     GroupSubjectSetting,
+    GroupTeacherSetting,
     Lesson,
     LessonOccurrence,
     Membership,
@@ -60,6 +61,11 @@ def _copy_group(db: Session, conn: Connection, group: Group) -> None:
         db,
         GroupSubjectSetting.__table__,
         GroupSubjectSetting.group_id == group_id,
+    )
+    teacher_settings = _select_rows(
+        db,
+        GroupTeacherSetting.__table__,
+        GroupTeacherSetting.group_id == group_id,
     )
     lessons = _select_rows(db, Lesson.__table__, Lesson.group_id == group_id)
     occurrences = _select_rows(
@@ -109,6 +115,7 @@ def _copy_group(db: Session, conn: Connection, group: Group) -> None:
         (Subject.__table__, subjects),
         (Group.__table__, groups),
         (GroupSubjectSetting.__table__, subject_settings),
+        (GroupTeacherSetting.__table__, teacher_settings),
         (Membership.__table__, memberships),
         (Lesson.__table__, lessons),
         (LessonOccurrence.__table__, occurrences),

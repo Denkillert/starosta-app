@@ -19,8 +19,15 @@
     <div><dt>Тип</dt><dd>{{ document.type|doc_label }}</dd></div>
     <div><dt>Статус</dt><dd>{{ document.status|doc_status_label }}</dd></div>
     {% if document.number %}<div><dt>Номер</dt><dd>№ {{ document.number }}</dd></div>{% endif %}
-    <div><dt>Дата выдачи</dt><dd>{{ document.issued_at|date_short }}</dd></div>
-    {% if document.valid_from or document.valid_to %}
+    {% if document.type != 'statement' %}
+      <div><dt>Дата выдачи</dt><dd>{{ document.issued_at|date_short }}</dd></div>
+    {% endif %}
+    {% if document.type == 'statement' %}
+      <div>
+        <dt>Дата заявления</dt>
+        <dd>{{ document.issued_at|date_short }}</dd>
+      </div>
+    {% elif document.valid_from or document.valid_to %}
       <div>
         <dt>Период</dt>
         <dd>

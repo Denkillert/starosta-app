@@ -30,7 +30,9 @@
     <select name="status" onchange="this.form.submit()">
       <option value="">Все статусы</option>
       {% for status, label in DocStatus.LABELS.items() %}
-        <option value="{{ status }}" {% if selected_status == status %}selected{% endif %}>{{ label }}</option>
+        {% if status not in ['pending', 'approved', 'rejected'] %}
+          <option value="{{ status }}" {% if selected_status == status %}selected{% endif %}>{{ label }}</option>
+        {% endif %}
       {% endfor %}
     </select>
   </label>
@@ -61,7 +63,9 @@
           · {{ document.student.full_name }}
         {% endif %}
       </div>
-      {% if document.valid_from or document.valid_to %}
+      {% if document.type == 'statement' %}
+        <div class="small muted">Дата заявления: {{ document.issued_at|date_short }}</div>
+      {% elif document.valid_from or document.valid_to %}
         <div class="small muted">
           Период: {{ document.valid_from|date_short }}
           {% if document.valid_from_time %} {{ document.valid_from_time|hm }}{% endif %}

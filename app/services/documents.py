@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..config import settings
-from ..constants import DocStatus, DocType, Role
+from ..constants import DocStatus, DocType
 from ..models import Document, Group, Membership, User
 from ..utils import now_local
 from . import audit
@@ -17,7 +17,8 @@ from .attendance import apply_document, revert_document
 DEFAULT_STATUS: dict[str, str] = {
     DocType.ORDER: DocStatus.ACTIVE,
     DocType.CERTIFICATE: DocStatus.ACTIVE,
-    DocType.STATEMENT: DocStatus.PENDING,
+    # Заявление — факт, а не заявка на одобрение: сразу действует.
+    DocType.STATEMENT: DocStatus.ACTIVE,
 }
 
 PREFIXES: dict[str, str] = {
@@ -132,7 +133,16 @@ def create_document(
 
     if not students:
         raise DocumentError("Выберите хотя бы одного студента")
-    if type_ in (DocType.ORDER, DocType.CERTIFICATE) and valid_from is None:
+
+    issued_date = issued_at or now_local().date()
+    if type_ == DocType.STATEMENT:
+        # У заявления одна дата, без времени и периода: «У» ставится на пары
+        # этого дня. Отдельного одобрения не требуется.
+        valid_from = issued_date
+        valid_to = issued_date
+        valid_from_time = None
+        valid_to_time = None
+    elif valid_from is None:
         raise DocumentError("Укажите дату начала периода освобождения")
     if valid_from and valid_to and valid_from > valid_to:
         raise DocumentError("Дата начала позже даты окончания")
@@ -151,6 +161,8 @@ def create_document(
         raise DocumentError("Укажите номер распоряжения")
 
     final_status = status or DEFAULT_STATUS.get(type_, DocStatus.DRAFT)
+    if type_ == DocType.STATEMENT:
+        final_status = DocStatus.ACTIVE
     if final_status not in DocStatus.ALL:
         raise DocumentError("Неизвестный статус документа")
 
@@ -172,7 +184,7 @@ def create_document(
         number=number_value,
         student_id=students[0].id if students else None,
         author_id=author.id if author else None,
-        issued_at=issued_at or now_local().date(),
+        issued_at=issued_date,
         valid_from=valid_from,
         valid_to=valid_to,
         valid_from_time=valid_from_time,
@@ -187,7 +199,7 @@ def create_document(
     if students:
         document.students = students
 
-    if document.type in (DocType.ORDER, DocType.CERTIFICATE):
+    if document.type in (DocType.ORDER, DocType.CERTIFICATE, DocType.STATEMENT):
         apply_document(db, document)
 
     audit.log(
@@ -401,7 +413,7 @@ def attach_file(
 
 
 def delete_document(db: Session, *, document: Document, actor: User | None = None) -> None:
-    if document.type in (DocType.ORDER, DocType.CERTIFICATE):
+    if document.type in (DocType.ORDER, DocType.CERTIFICATE, DocType.STATEMENT):
         revert_document(db, document)
     _remove_file(document.file_path)
     group_id = document.group_id
@@ -478,14 +490,3 @@ def counts_by_type(db: Session, group_id: int) -> dict[str, int]:
     for type_, count in rows:
         result[type_] = count
     return result
-
-
-def can_view(document: Document, membership: Membership) -> bool:
-    if membership.role in Role.STAFF:
-        return True
-    if document.type == DocType.ORDER:
-        return True
-    student_ids = {student.id for student in document.students}
-    if document.student_id:
-        student_ids.add(document.student_id)
-    return membership.id in student_ids

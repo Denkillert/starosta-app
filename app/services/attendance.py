@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 
-from sqlalchemy import case, func, select
+from sqlalchemy import and_, case, delete, func, not_, or_, select
 from sqlalchemy.orm import Session
 
 from ..config import settings
@@ -17,6 +17,7 @@ from ..constants import (
 from ..models import (
     Attendance,
     GroupSubjectSetting,
+    GroupTeacherSetting,
     Lesson,
     LessonOccurrence,
     Membership,
@@ -167,7 +168,7 @@ def roster(db: Session, group_id: int) -> list[Membership]:
     return sorted(members, key=_name_key)
 
 def excluded_subject_ids(db: Session, group_id: int) -> set[int]:
-    """Предметы группы, пропуски по которым не учитываются."""
+    """Предметы группы, пропуски по которым не учитываются целиком."""
     return set(
         db.scalars(
             select(GroupSubjectSetting.subject_id).where(
@@ -178,6 +179,59 @@ def excluded_subject_ids(db: Session, group_id: int) -> set[int]:
     )
 
 
+def excluded_teacher_pairs(db: Session, group_id: int) -> set[tuple[int, str]]:
+    """Пары «предмет + преподаватель», исключённые из учёта.
+
+    Например, ``(9, "Факультатив")`` скрывает только физкультуру-факультатив,
+    а пары основного преподавателя продолжают учитываться.
+    """
+    rows = db.execute(
+        select(GroupTeacherSetting.subject_id, GroupTeacherSetting.teacher).where(
+            GroupTeacherSetting.group_id == group_id,
+            GroupTeacherSetting.excluded.is_(True),
+        )
+    ).all()
+    return {(subject_id, (teacher or "").strip()) for subject_id, teacher in rows}
+
+
+def exclusion_rules(
+    db: Session, group_id: int
+) -> tuple[set[int], set[tuple[int, str]]]:
+    """Одно чтение настроек для проверок в Python-циклах."""
+    return excluded_subject_ids(db, group_id), excluded_teacher_pairs(db, group_id)
+
+
+def lesson_is_excluded(lesson: Lesson, rules: tuple[set[int], set[tuple[int, str]]]) -> bool:
+    subject_ids, teacher_pairs = rules
+    if lesson.subject_id in subject_ids:
+        return True
+    teacher = (lesson.teacher or "").strip()
+    return (lesson.subject_id, teacher) in teacher_pairs
+
+
+def exclusion_filters(db: Session, group_id: int) -> list:
+    """SQL-условия для запросов: убрать исключённые предметы и преподавателей."""
+    subject_ids, teacher_pairs = exclusion_rules(db, group_id)
+    filters: list = []
+    if subject_ids:
+        filters.append(Lesson.subject_id.notin_(subject_ids))
+    if teacher_pairs:
+        filters.append(
+            not_(
+                or_(
+                    *[
+                        and_(
+                            Lesson.subject_id == subject_id,
+                            Lesson.teacher == teacher,
+                        )
+                        for subject_id, teacher in teacher_pairs
+                    ]
+                )
+            )
+        )
+    return filters
+
+
 def excluded_subjects(db: Session, group_id: int) -> list[Subject]:
     """Исключённые предметы в порядке, понятном человеку."""
     ids = excluded_subject_ids(db, group_id)
@@ -185,6 +239,25 @@ def excluded_subjects(db: Session, group_id: int) -> list[Subject]:
         return []
     subjects = list(db.scalars(select(Subject).where(Subject.id.in_(ids))).all())
     return sorted(subjects, key=lambda subject: (name_sort_key(subject.name), subject.id))
+
+
+def exclusion_notes(db: Session, group_id: int) -> list[str]:
+    """Человекочитаемые подписи для журнала и статистики."""
+    subject_ids, teacher_pairs = exclusion_rules(db, group_id)
+    if not subject_ids and not teacher_pairs:
+        return []
+    ids = subject_ids | {subject_id for subject_id, _ in teacher_pairs}
+    names = {
+        subject.id: subject.name
+        for subject in db.scalars(select(Subject).where(Subject.id.in_(ids))).all()
+    }
+    notes = [names[subject_id] for subject_id in subject_ids if subject_id in names]
+    notes.extend(
+        f"{names[subject_id]} ({teacher})"
+        for subject_id, teacher in teacher_pairs
+        if subject_id in names
+    )
+    return sorted(set(notes), key=name_sort_key)
 
 
 def group_subjects(db: Session, group_id: int) -> list[Subject]:
@@ -198,6 +271,33 @@ def group_subjects(db: Session, group_id: int) -> list[Subject]:
         ).all()
     )
     return sorted(subjects, key=lambda subject: (name_sort_key(subject.name), subject.id))
+
+
+def group_subject_teachers(db: Session, group_id: int) -> list[dict]:
+    """Предметы с преподавателями — для выбора, что именно не учитывать."""
+    rows = db.execute(
+        select(Lesson.subject_id, Subject.name, Lesson.teacher)
+        .join(Subject, Lesson.subject_id == Subject.id)
+        .where(Lesson.group_id == group_id)
+        .distinct()
+    ).all()
+    subjects: dict[int, dict] = {}
+    for subject_id, name, teacher in rows:
+        item = subjects.setdefault(
+            subject_id, {"id": subject_id, "name": name, "teachers": set()}
+        )
+        teacher = (teacher or "").strip()
+        if teacher:
+            item["teachers"].add(teacher)
+    result = [
+        {
+            "id": item["id"],
+            "name": item["name"],
+            "teachers": sorted(item["teachers"], key=name_sort_key),
+        }
+        for item in subjects.values()
+    ]
+    return sorted(result, key=lambda item: name_sort_key(item["name"]))
 
 
 def set_subject_excluded(
@@ -234,6 +334,14 @@ def set_subject_excluded(
             db.add(row)
         else:
             row.excluded = True
+        # «Весь предмет» сильнее точечных исключений: старые настройки
+        # преподавателей больше не нужны и только путали бы интерфейс.
+        db.execute(
+            delete(GroupTeacherSetting).where(
+                GroupTeacherSetting.group_id == group_id,
+                GroupTeacherSetting.subject_id == subject_id,
+            )
+        )
     elif row is not None:
         db.delete(row)
 
@@ -250,17 +358,93 @@ def set_subject_excluded(
     return bool(excluded)
 
 
+def set_teacher_excluded(
+    db: Session,
+    *,
+    group_id: int,
+    subject_id: int,
+    teacher: str,
+    excluded: bool,
+    actor: User | None = None,
+) -> bool:
+    """Исключить пары одного преподавателя, не трогая остальной предмет."""
+    teacher = (teacher or "").strip()
+    if not teacher:
+        raise ValueError("Не указан преподаватель")
+    subject = db.get(Subject, subject_id)
+    if subject is None:
+        raise ValueError("Предмет не найден")
+    has_lessons = db.scalar(
+        select(Lesson.id)
+        .where(
+            Lesson.group_id == group_id,
+            Lesson.subject_id == subject_id,
+            Lesson.teacher == teacher,
+        )
+        .limit(1)
+    )
+    if has_lessons is None:
+        raise ValueError("В этой группе нет пар этого преподавателя")
+
+    row = db.scalar(
+        select(GroupTeacherSetting).where(
+            GroupTeacherSetting.group_id == group_id,
+            GroupTeacherSetting.subject_id == subject_id,
+            GroupTeacherSetting.teacher == teacher,
+        )
+    )
+    if excluded:
+        if row is None:
+            row = GroupTeacherSetting(
+                group_id=group_id,
+                subject_id=subject_id,
+                teacher=teacher,
+                excluded=True,
+            )
+            db.add(row)
+        else:
+            row.excluded = True
+        # Если предмет был исключён целиком, снимаем это: иначе точечная
+        # настройка ничего не изменит.
+        whole = db.scalar(
+            select(GroupSubjectSetting).where(
+                GroupSubjectSetting.group_id == group_id,
+                GroupSubjectSetting.subject_id == subject_id,
+            )
+        )
+        if whole is not None:
+            db.delete(whole)
+    elif row is not None:
+        db.delete(row)
+
+    audit.log(
+        db,
+        action="teacher.exclusion",
+        group_id=group_id,
+        actor_id=actor.id if actor else None,
+        entity_type="subject",
+        entity_id=subject_id,
+        payload={
+            "name": subject.name,
+            "teacher": teacher,
+            "excluded": bool(excluded),
+        },
+    )
+    db.commit()
+    return bool(excluded)
+
+
 def day_overview(
     db: Session, group_id: int, day: date, terms: int | None = None
 ) -> list[OccurrenceView]:
     members = roster(db, group_id)
     member_ids = [m.id for m in members]
-    excluded = excluded_subject_ids(db, group_id)
+    rules = exclusion_rules(db, group_id)
     views: list[OccurrenceView] = []
     for occurrence in list_day(db, group_id, day):
         if occurrence.status == OccurrenceStatus.CANCELLED:
             continue
-        if occurrence.lesson.subject_id in excluded:
+        if lesson_is_excluded(occurrence.lesson, rules):
             continue
         if terms is not None and occurrence.lesson.term != terms:
             continue
@@ -314,8 +498,10 @@ def mark(
         raise ValueError("Студент и пара относятся к разным группам")
     if occurrence.status == OccurrenceStatus.CANCELLED:
         raise ValueError("Нельзя отметить отменённую пару")
-    if occurrence.lesson.subject_id in excluded_subject_ids(db, occurrence.group_id):
-        raise ValueError("Предмет исключён из учёта пропусков")
+    if lesson_is_excluded(
+        occurrence.lesson, exclusion_rules(db, occurrence.group_id)
+    ):
+        raise ValueError("Пропуски по этой паре исключены из учёта")
     if not lesson_fits_member(occurrence.lesson.subgroup, member.subgroup):
         raise ValueError(
             "Студент не в той подгруппе: эта пара для "
@@ -402,7 +588,7 @@ def apply_changes(
     prepared: list[tuple[LessonOccurrence, Membership, str]] = []
     errors: list[dict] = []
     seen: set[tuple[int, int]] = set()
-    excluded = excluded_subject_ids(db, group_id)
+    rules = exclusion_rules(db, group_id)
 
     for raw in changes:
         if not isinstance(raw, dict):
@@ -450,12 +636,12 @@ def apply_changes(
                 }
             )
             continue
-        if occurrence.lesson.subject_id in excluded:
+        if lesson_is_excluded(occurrence.lesson, rules):
             errors.append(
                 {
                     "occurrence_id": occurrence_id,
                     "member_id": member_id,
-                    "reason": "Предмет исключён из учёта пропусков",
+                    "reason": "Пропуски по этой паре исключены из учёта",
                 }
             )
             continue
@@ -569,9 +755,9 @@ def summary(
     if not stats:
         return []
 
-    # Исключённые предметы не попадают ни в знаменатель, ни в счётчики.
-    excluded = excluded_subject_ids(db, group_id)
-    subject_filter = [Lesson.subject_id.notin_(excluded)] if excluded else []
+    # Исключённые предметы и преподаватели не попадают ни в знаменатель,
+    # ни в счётчики.
+    filters = exclusion_filters(db, group_id)
 
     total_occurrences = db.execute(
         select(Lesson.subgroup, func.count(LessonOccurrence.id))
@@ -582,7 +768,7 @@ def summary(
             LessonOccurrence.date >= date_from,
             LessonOccurrence.date <= date_to,
             LessonOccurrence.status == OccurrenceStatus.SCHEDULED,
-            *subject_filter,
+            *filters,
         )
         .group_by(Lesson.subgroup)
     ).all()
@@ -607,7 +793,7 @@ def summary(
             LessonOccurrence.date <= date_to,
             LessonOccurrence.status == OccurrenceStatus.SCHEDULED,
             Attendance.member_id.in_(list(stats.keys())),
-            *subject_filter,
+            *filters,
         )
         .group_by(Attendance.member_id, Attendance.status, Lesson.subgroup)
     ).all()
@@ -659,13 +845,24 @@ def totals(stats: list[StudentStats]) -> dict[str, int]:
     return result
 
 def subject_summary(
-    db: Session, group_id: int, date_from: date, date_to: date
+    db: Session,
+    group_id: int,
+    date_from: date,
+    date_to: date,
+    member_id: int | None = None,
 ) -> list[dict]:
     members = roster(db, group_id)
     if not members:
         return []
 
-    # Сколько студентов реально ходит на пару с такой подгруппой.
+    personal = None
+    if member_id is not None:
+        personal = next((member for member in members if member.id == member_id), None)
+        if personal is None:
+            return []
+
+    # Сколько студентов реально ходит на пару с такой подгруппой. Для личной
+    # статистики студента — только он сам, если пара его подгруппы.
     members_by_subgroup: dict[int | None, int] = {}
     for member in members:
         key = subgroup_number(member.subgroup)
@@ -673,13 +870,14 @@ def subject_summary(
     members_without_subgroup = members_by_subgroup.get(None, 0)
 
     def applicable_members(lesson_subgroup) -> int:
+        if personal is not None:
+            return 1 if lesson_fits_member(lesson_subgroup, personal.subgroup) else 0
         subgroup = subgroup_number(lesson_subgroup)
         if subgroup is None:
             return len(members)
         return members_without_subgroup + members_by_subgroup.get(subgroup, 0)
 
-    excluded = excluded_subject_ids(db, group_id)
-    subject_filter = [Lesson.subject_id.notin_(excluded)] if excluded else []
+    filters = exclusion_filters(db, group_id)
 
     occurrences = db.execute(
         select(
@@ -696,7 +894,7 @@ def subject_summary(
             LessonOccurrence.date >= date_from,
             LessonOccurrence.date <= date_to,
             LessonOccurrence.status == OccurrenceStatus.SCHEDULED,
-            *subject_filter,
+            *filters,
         )
         .group_by(Lesson.subject_id, Subject.name, Lesson.subgroup)
     ).all()
@@ -724,7 +922,8 @@ def subject_summary(
             LessonOccurrence.date >= date_from,
             LessonOccurrence.date <= date_to,
             LessonOccurrence.status == OccurrenceStatus.SCHEDULED,
-            *subject_filter,
+            *filters,
+            *([Attendance.member_id == personal.id] if personal is not None else []),
         )
         .group_by(
             Lesson.subject_id,
@@ -758,6 +957,9 @@ def subject_summary(
         # он исчезал, потому что строки Attendance для него не было.
         marks = stats_by_subject.get(subject_id, {"absent": 0, "excused": 0})
         total = data["total"]
+        if personal is not None and total <= 0:
+            # Студент не ходит на этот предмет (чужая подгруппа).
+            continue
         absent = marks["absent"]
         excused = marks["excused"]
         attended = max(0, total - absent - excused)
@@ -795,7 +997,7 @@ def _document_window(doc) -> tuple[datetime, datetime] | None:
     return start, end
 
 def apply_document(db: Session, doc) -> int:
-    if doc.type not in (DocType.ORDER, DocType.CERTIFICATE):
+    if doc.type not in (DocType.ORDER, DocType.CERTIFICATE, DocType.STATEMENT):
         return 0
     if doc.status not in (DocStatus.ACTIVE, DocStatus.APPROVED):
         return 0
@@ -821,9 +1023,9 @@ def apply_document(db: Session, doc) -> int:
         stmt = stmt.where(LessonOccurrence.lesson_id.in_(doc.lesson_ids))
 
     occurrences = []
-    excluded = excluded_subject_ids(db, doc.group_id)
+    rules = exclusion_rules(db, doc.group_id)
     for occurrence in db.scalars(stmt).all():
-        if occurrence.lesson.subject_id in excluded:
+        if lesson_is_excluded(occurrence.lesson, rules):
             continue
         occ_start = datetime.combine(occurrence.date, occurrence.lesson.start_time)
         occ_end = datetime.combine(occurrence.date, occurrence.lesson.end_time)
@@ -934,12 +1136,12 @@ def month_matrix(
         return data
 
     member_by_id = {member.id: member for member in members}
-    excluded = excluded_subject_ids(db, group_id)
+    rules = exclusion_rules(db, group_id)
     occurrences = [
         occurrence
         for occurrence in list_range(db, group_id, first, last)
         if occurrence.status == OccurrenceStatus.SCHEDULED
-        and occurrence.lesson.subject_id not in excluded
+        and not lesson_is_excluded(occurrence.lesson, rules)
     ]
 
     if not occurrences:

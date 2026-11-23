@@ -83,12 +83,16 @@
       <a href="{{ url_with('/journal', group=ctx.group.id) }}" class="{{ 'active' if ctx.page == 'journal' }}">
         <span class="tab-icon">✓</span><span>Журнал</span>
       </a>
-      <a href="{{ url_with('/documents', group=ctx.group.id) }}" class="{{ 'active' if ctx.page == 'documents' }}">
-        <span class="tab-icon">▣</span><span>Документы</span>
-      </a>
       {% if ctx.is_staff %}
+        <a href="{{ url_with('/documents', group=ctx.group.id) }}" class="{{ 'active' if ctx.page == 'documents' }}">
+          <span class="tab-icon">▣</span><span>Документы</span>
+        </a>
         <a href="{{ url_with('/reports', group=ctx.group.id) }}" class="{{ 'active' if ctx.page == 'reports' }}">
           <span class="tab-icon">▥</span><span>Отчёты</span>
+        </a>
+      {% else %}
+        <a href="{{ url_with('/stats', group=ctx.group.id) }}" class="{{ 'active' if ctx.page == 'stats' }}">
+          <span class="tab-icon">▥</span><span>Статистика</span>
         </a>
       {% endif %}
     </nav>

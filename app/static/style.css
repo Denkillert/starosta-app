@@ -1093,6 +1093,39 @@ input[type="file"] {
   text-decoration: line-through;
 }
 
+.subject-setting-child {
+  padding-left: 18px;
+  font-size: 0.9rem;
+}
+
+.subject-setting-child .subject-setting-name {
+  color: var(--muted);
+}
+
+.subject-setting-child.is-excluded .subject-setting-name {
+  color: var(--muted);
+}
+
+.subject-teachers {
+  border-top: 1px dashed var(--border);
+  padding: 2px 0 6px;
+}
+
+.subject-teachers summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 0.84rem;
+  padding: 6px 0;
+}
+
+.subject-teachers[open] summary {
+  color: var(--text);
+}
+
+.subject-teachers .subject-setting {
+  border-top: 1px solid var(--border);
+}
+
 .subject-setting form {
   flex: none;
 }

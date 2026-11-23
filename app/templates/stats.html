@@ -1,10 +1,13 @@
 {% extends "base.html" %}
-{% block title %}Статистика{% endblock %}
+{% block title %}{{ 'Моя статистика' if not ctx.is_staff else 'Статистика' }}{% endblock %}
 {% block content %}
 <section class="page-head">
   <div>
-    <h1>Статистика</h1>
-    <p class="muted">{{ date_from|date_short }} — {{ date_to|date_short }}</p>
+    <h1>{{ 'Моя статистика' if not ctx.is_staff else 'Статистика' }}</h1>
+    <p class="muted">
+      {% if not ctx.is_staff %}{{ ctx.membership.full_name }} · {% endif %}
+      {{ date_from|date_short }} — {{ date_to|date_short }}
+    </p>
   </div>
   <a class="btn btn-ghost btn-sm" href="/stats.csv?group={{ ctx.group.id }}&from={{ date_from|iso }}&to={{ date_to|iso }}">CSV</a>
 </section>
@@ -29,11 +32,11 @@
   </div>
   <div class="stat card">
     <div class="stat-value">{{ totals.attended }}</div>
-    <div class="stat-label">посещено</div>
+    <div class="stat-label">посещено пар</div>
   </div>
   <div class="stat card">
     <div class="stat-value {{ 'bad' if totals.absent else '' }}">{{ totals.absent }}</div>
-    <div class="stat-label">пропущено</div>
+    <div class="stat-label">пропущено без уваж.</div>
   </div>
   <div class="stat card">
     <div class="stat-value">{{ totals.excused }}</div>
@@ -41,6 +44,14 @@
   </div>
 </section>
 
+{% if not ctx.is_staff %}
+  <p class="muted small center">
+    Здесь только ваши пары: сколько пропущено без уважительной причины и
+    сколько пропусков подтверждено документом.
+  </p>
+{% endif %}
+
+{% if ctx.is_staff %}
 <section class="card">
   <div class="card-head">
     <h2 class="card-title">По студентам</h2>
@@ -78,6 +89,7 @@
     </table>
   </div>
 </section>
+{% endif %}
 
 <section class="card">
   <div class="card-head">
@@ -113,10 +125,10 @@
   </div>
 </section>
 
-{% if excluded_subjects %}
+{% if exclusion_notes %}
   <p class="muted small center">
     Не учитываются в посещаемости:
-    {% for subject in excluded_subjects %}{{ subject.name }}{% if not loop.last %}, {% endif %}{% endfor %}.
+    {% for note in exclusion_notes %}{{ note }}{% if not loop.last %}, {% endif %}{% endfor %}.
   </p>
 {% endif %}
 

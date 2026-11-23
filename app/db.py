@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Generator
 
-from sqlalchemy import create_engine, event, inspect, text
+from sqlalchemy import create_engine, event, inspect, select, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from .config import settings
@@ -83,9 +83,62 @@ def _migrate_document_types() -> None:
         )
 
 
+def _migrate_statements_as_facts() -> None:
+    """Заявление — факт на одну дату, а не заявка на одобрение.
+
+    Раньше заявление создавалось со статусом «на рассмотрении» и не ставило
+    «У». Теперь у него одна дата (дата заявления), и оно действует сразу.
+    Отозванные и архивные заявления не воскрешаем.
+    """
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE documents SET "
+                "valid_from = COALESCE(valid_from, issued_at, date('now')), "
+                "valid_to = COALESCE(valid_to, issued_at, valid_from, date('now')), "
+                "valid_from_time = NULL, valid_to_time = NULL "
+                "WHERE type = 'statement'"
+            )
+        )
+        connection.execute(
+            text(
+                "UPDATE documents SET status = 'active' "
+                "WHERE type = 'statement' "
+                "AND status IN ('draft', 'pending', 'approved', 'rejected')"
+            )
+        )
+
+
+def _apply_active_statements() -> None:
+    """Пересчитывает «У» для действующих заявлений после миграции.
+
+    Идемпотентно: снимает отметки, поставленные этим заявлением, и ставит их
+    заново на пары его даты. Нужно, чтобы старые заявления, созданные до
+    изменения, начали работать без ручного редактирования.
+    """
+    from .constants import DocStatus, DocType
+    from .models import Document
+    from .services.attendance import apply_document, revert_document
+
+    with SessionLocal() as db:
+        statements = db.scalars(
+            select(Document).where(
+                Document.type == DocType.STATEMENT,
+                Document.status == DocStatus.ACTIVE,
+            )
+        ).all()
+        for document in statements:
+            revert_document(db, document)
+            apply_document(db, document)
+        if statements:
+            db.commit()
+
+
 def init_db() -> None:
     from . import models  # noqa: F401
 
     Base.metadata.create_all(engine)
     _add_missing_columns()
     _migrate_document_types()
+    _migrate_statements_as_facts()
+    _apply_active_statements()

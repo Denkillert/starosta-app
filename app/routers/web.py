@@ -184,19 +184,18 @@ def dashboard(request: Request, db: DbSession, user: CurrentUser):
 
     month_start = today.replace(day=1)
     stats = attendance_service.summary(db, ctx.group.id, month_start, today)
-    totals = attendance_service.totals(stats)
-
-    doc_counts = documents_service.counts_by_type(db, ctx.group.id)
-    pending_statements = (
-        documents_service.list_documents(
-            db,
-            ctx.group.id,
-            type_=DocType.STATEMENT,
-            status=DocStatus.PENDING,
-            limit=5,
+    if ctx.is_staff:
+        totals = attendance_service.totals(stats)
+        members_count = len(stats)
+    else:
+        own = next(
+            (item for item in stats if item.member.id == ctx.membership.id), None
         )
-        if ctx.is_staff
-        else []
+        totals = attendance_service.totals([own] if own else [])
+        members_count = 0
+
+    doc_counts = (
+        documents_service.counts_by_type(db, ctx.group.id) if ctx.is_staff else {}
     )
 
     return render(
@@ -212,9 +211,8 @@ def dashboard(request: Request, db: DbSession, user: CurrentUser):
         tomorrow_lessons=tomorrow_lessons,
         stats=stats,
         totals=totals,
-        members_count=len(stats),
+        members_count=members_count,
         doc_counts=doc_counts,
-        pending_statements=pending_statements,
         last_sync=attendance_service.last_sync_info(db, ctx.group.id, term),
         now=now_local(),
     )
@@ -306,7 +304,7 @@ def journal_page(request: Request, db: DbSession, user: CurrentUser):
         prev_day=day - timedelta(days=1),
         next_day=day + timedelta(days=1),
         today=today,
-        excluded_subjects=attendance_service.excluded_subjects(db, ctx.group.id),
+        exclusion_notes=attendance_service.exclusion_notes(db, ctx.group.id),
     )
 
 
@@ -315,6 +313,11 @@ def students_page(request: Request, db: DbSession, user: CurrentUser):
     ctx = build_context(request, db, user, page="students")
     if ctx.group is None:
         return render(request, "onboarding.html", ctx)
+    if not _ensure_staff(ctx):
+        return _redirect(
+            _back("/stats", ctx),
+            err="Раздел «Студенты» доступен старосте и заместителю",
+        )
 
     today = today_local()
     month_start = today.replace(day=1)
@@ -340,8 +343,11 @@ def students_page(request: Request, db: DbSession, user: CurrentUser):
         pending_members=pending_members,
         link_candidates=link_candidates,
         db_token=sign_file_token(user_id=user.id, group_id=ctx.group.id),
-        subjects=attendance_service.group_subjects(db, ctx.group.id),
+        subject_groups=attendance_service.group_subject_teachers(db, ctx.group.id),
         excluded_subject_ids=attendance_service.excluded_subject_ids(db, ctx.group.id),
+        excluded_teacher_pairs=attendance_service.excluded_teacher_pairs(
+            db, ctx.group.id
+        ),
     )
 
 
@@ -350,6 +356,11 @@ def documents_page(request: Request, db: DbSession, user: CurrentUser):
     ctx = build_context(request, db, user, page="documents")
     if ctx.group is None:
         return render(request, "onboarding.html", ctx)
+    if not _ensure_staff(ctx):
+        return _redirect(
+            _back("/stats", ctx),
+            err="Документы доступны старосте и заместителю",
+        )
 
     type_ = request.query_params.get("type")
     if type_ not in DocType.ALL:
@@ -361,19 +372,7 @@ def documents_page(request: Request, db: DbSession, user: CurrentUser):
     items = documents_service.list_documents(
         db, ctx.group.id, type_=type_, status=status
     )
-    if ctx.is_staff:
-        counts = documents_service.counts_by_type(db, ctx.group.id)
-    else:
-        # Студент видит только общие распоряжения и свои документы — как и
-        # на странице документа. Раньше список показывал чужие справки.
-        items = [
-            document
-            for document in items
-            if documents_service.can_view(document, ctx.membership)
-        ]
-        counts = {type_: 0 for type_ in DocType.ALL}
-        for document in items:
-            counts[document.type] = counts.get(document.type, 0) + 1
+    counts = documents_service.counts_by_type(db, ctx.group.id)
     return render(
         request,
         "documents.html",
@@ -391,7 +390,10 @@ def document_new(request: Request, db: DbSession, user: CurrentUser):
     if ctx.group is None:
         return render(request, "onboarding.html", ctx)
     if not _ensure_staff(ctx):
-        return _redirect(f"/documents?group={ctx.group.id}", err="Создавать документы может староста или заместитель")
+        return _redirect(
+            _back("/stats", ctx),
+            err="Создавать документы может староста или заместитель",
+        )
 
     type_ = request.query_params.get("type", DocType.ORDER)
     if type_ not in DocType.ALL:
@@ -413,12 +415,15 @@ def document_detail(doc_id: int, request: Request, db: DbSession, user: CurrentU
     ctx = build_context(request, db, user, page="documents")
     if ctx.group is None:
         return render(request, "onboarding.html", ctx)
+    if not _ensure_staff(ctx):
+        return _redirect(
+            _back("/stats", ctx),
+            err="Документы доступны старосте и заместителю",
+        )
 
     document = db.get(Document, doc_id)
     if document is None or document.group_id != ctx.group.id:
         raise HTTPException(status_code=404, detail="Документ не найден")
-    if not documents_service.can_view(document, ctx.membership):
-        raise HTTPException(status_code=403, detail="Нет доступа к документу")
 
     allowed = [
         (status, DocStatus.LABELS.get(status, status))
@@ -445,11 +450,11 @@ def document_file(doc_id: int, request: Request, db: DbSession, user: CurrentUse
     ctx = build_context(request, db, user, page="documents")
     if ctx.group is None:
         raise HTTPException(status_code=404)
+    if not _ensure_staff(ctx):
+        raise HTTPException(status_code=403, detail="Документы доступны старосте и заместителю")
     document = db.get(Document, doc_id)
     if document is None or document.group_id != ctx.group.id:
         raise HTTPException(status_code=404, detail="Документ не найден")
-    if not documents_service.can_view(document, ctx.membership):
-        raise HTTPException(status_code=403)
     path = documents_service.file_path(document)
     if path is None:
         raise HTTPException(status_code=404, detail="Файл не прикреплён")
@@ -468,9 +473,15 @@ def stats_page(request: Request, db: DbSession, user: CurrentUser):
     if date_from > date_to:
         date_from, date_to = date_to, date_from
 
+    # Студент видит только свою статистику, староста и зам — всю группу.
+    personal_id = None if ctx.is_staff else ctx.membership.id
     stats = attendance_service.summary(db, ctx.group.id, date_from, date_to)
+    if personal_id is not None:
+        stats = [item for item in stats if item.member.id == personal_id]
     totals = attendance_service.totals(stats)
-    subjects = attendance_service.subject_summary(db, ctx.group.id, date_from, date_to)
+    subjects = attendance_service.subject_summary(
+        db, ctx.group.id, date_from, date_to, member_id=personal_id
+    )
 
     return render(
         request,
@@ -482,7 +493,7 @@ def stats_page(request: Request, db: DbSession, user: CurrentUser):
         date_from=date_from,
         date_to=date_to,
         today=today,
-        excluded_subjects=attendance_service.excluded_subjects(db, ctx.group.id),
+        exclusion_notes=attendance_service.exclusion_notes(db, ctx.group.id),
     )
 
 
@@ -497,12 +508,20 @@ def stats_csv(request: Request, db: DbSession, user: CurrentUser):
     date_to = parse_date(request.query_params.get("to"), today)
     if date_from > date_to:
         date_from, date_to = date_to, date_from
+    personal_id = None if ctx.is_staff else ctx.membership.id
     stats = attendance_service.summary(db, ctx.group.id, date_from, date_to)
-    subjects = attendance_service.subject_summary(db, ctx.group.id, date_from, date_to)
+    if personal_id is not None:
+        stats = [item for item in stats if item.member.id == personal_id]
+    subjects = attendance_service.subject_summary(
+        db, ctx.group.id, date_from, date_to, member_id=personal_id
+    )
 
     buffer = io.StringIO()
     writer = csv.writer(buffer, delimiter=";")
-    writer.writerow([f"Посещаемость группы {ctx.group.code}"])
+    if ctx.is_staff:
+        writer.writerow([f"Посещаемость группы {ctx.group.code}"])
+    else:
+        writer.writerow([f"Моя посещаемость · {ctx.membership.full_name}"])
     writer.writerow([f"Период: {format_period(date_from, date_to)}"])
     writer.writerow([])
     writer.writerow(
@@ -1089,6 +1108,47 @@ async def action_subject_exclusion(
         msg="Предмет исключён из учёта пропусков"
         if excluded
         else "Пропуски по предмету снова учитываются",
+    )
+
+
+@router.post("/actions/subjects/{subject_id}/teachers/exclusion")
+async def action_teacher_exclusion(
+    subject_id: int, request: Request, db: DbSession, user: CurrentUser
+):
+    """Не учитывать пары одного преподавателя (например, факультатив)."""
+    form = await request.form()
+    ctx = build_context(
+        request, db, user, page="students", group_id=_form_group_id(form)
+    )
+    if ctx.group is None:
+        return _redirect("/", err="Сначала создайте группу")
+    if not _ensure_staff(ctx):
+        return _redirect(
+            _back("/students", ctx),
+            err="Настраивать учёт пропусков может староста или заместитель",
+        )
+
+    teacher = str(form.get("teacher") or "").strip()
+    excluded = str(form.get("excluded") or "0") == "1"
+    try:
+        attendance_service.set_teacher_excluded(
+            db,
+            group_id=ctx.group.id,
+            subject_id=subject_id,
+            teacher=teacher,
+            excluded=excluded,
+            actor=user,
+        )
+    except ValueError as exc:
+        return _redirect(_back("/students", ctx) + "#subjects", err=str(exc))
+
+    return _redirect(
+        _back("/students", ctx) + "#subjects",
+        msg=(
+            f"Пары преподавателя «{teacher}» исключены из учёта"
+            if excluded
+            else f"Пары преподавателя «{teacher}» снова учитываются"
+        ),
     )
 
 

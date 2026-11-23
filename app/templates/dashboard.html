@@ -6,7 +6,11 @@
     <h1>Сегодня</h1>
     <p class="muted">{{ today|date_ru(with_weekday=True) }}{% if week %} · неделя {{ week.number }}{% endif %}</p>
   </div>
-  <a class="btn btn-primary btn-sm" href="{{ url_with('/journal', group=ctx.group.id, date=today|iso) }}">Отметить</a>
+  {% if ctx.is_staff %}
+    <a class="btn btn-primary btn-sm" href="{{ url_with('/journal', group=ctx.group.id, date=today|iso) }}">Отметить</a>
+  {% else %}
+    <a class="btn btn-primary btn-sm" href="{{ url_with('/stats', group=ctx.group.id) }}">Моя статистика</a>
+  {% endif %}
 </section>
 
 {% if not last_sync %}
@@ -47,32 +51,54 @@
 {% endif %}
 
 <section class="stat-grid">
-  <div class="stat card">
-    <div class="stat-value">{{ members_count }}</div>
-    <div class="stat-label">студентов</div>
-  </div>
-  <div class="stat card">
-    <div class="stat-value {{ totals.percent|percent_class }}">{{ totals.percent }}%</div>
-    <div class="stat-label">посещаемость за месяц</div>
-  </div>
-  <div class="stat card">
-    <div class="stat-value {{ 'bad' if totals.absent else '' }}">{{ totals.absent }}</div>
-    <div class="stat-label">пропусков</div>
-  </div>
-  <div class="stat card">
-    <div class="stat-value {{ 'warn' if pending_statements else '' }}">{{ pending_statements|length }}</div>
-    <div class="stat-label">заявлений ждут</div>
-  </div>
+  {% if ctx.is_staff %}
+    <div class="stat card">
+      <div class="stat-value">{{ members_count }}</div>
+      <div class="stat-label">студентов</div>
+    </div>
+    <div class="stat card">
+      <div class="stat-value {{ totals.percent|percent_class }}">{{ totals.percent }}%</div>
+      <div class="stat-label">посещаемость за месяц</div>
+    </div>
+    <div class="stat card">
+      <div class="stat-value {{ 'bad' if totals.absent else '' }}">{{ totals.absent }}</div>
+      <div class="stat-label">пропусков без уваж.</div>
+    </div>
+    <div class="stat card">
+      <div class="stat-value">{{ doc_counts.values()|sum }}</div>
+      <div class="stat-label">документов</div>
+    </div>
+  {% else %}
+    <div class="stat card">
+      <div class="stat-value {{ totals.percent|percent_class }}">{{ totals.percent }}%</div>
+      <div class="stat-label">моя посещаемость</div>
+    </div>
+    <div class="stat card">
+      <div class="stat-value">{{ totals.attended }}</div>
+      <div class="stat-label">посещено пар</div>
+    </div>
+    <div class="stat card">
+      <div class="stat-value {{ 'bad' if totals.absent else '' }}">{{ totals.absent }}</div>
+      <div class="stat-label">пропусков без уваж.</div>
+    </div>
+    <div class="stat card">
+      <div class="stat-value {{ 'warn' if totals.excused else '' }}">{{ totals.excused }}</div>
+      <div class="stat-label">уважительных</div>
+    </div>
+  {% endif %}
 </section>
 
 <section class="quick-grid">
   <a class="quick card" href="{{ url_with('/journal', group=ctx.group.id, date=today|iso) }}">
     <span class="quick-icon">✓</span><span>Журнал</span>
   </a>
-  <a class="quick card" href="{{ url_with('/students', group=ctx.group.id) }}">
-    <span class="quick-icon">☺</span><span>Студенты</span>
-  </a>
   {% if ctx.is_staff %}
+    <a class="quick card" href="{{ url_with('/students', group=ctx.group.id) }}">
+      <span class="quick-icon">☺</span><span>Студенты</span>
+    </a>
+    <a class="quick card" href="{{ url_with('/students', group=ctx.group.id) }}#subjects">
+      <span class="quick-icon">⚙</span><span>Учёт пропусков</span>
+    </a>
     <a class="quick card" href="{{ url_with('/documents/new', group=ctx.group.id, type='order') }}">
       <span class="quick-icon">✍</span><span>Распоряжение</span>
     </a>
@@ -129,26 +155,6 @@
     </div>
   {% endif %}
 </section>
-
-{% if pending_statements %}
-  <section class="card">
-    <div class="card-head">
-      <h2 class="card-title">Заявления ждут решения</h2>
-      <a class="link small" href="{{ url_with('/documents', group=ctx.group.id, type='statement', status='pending') }}">Все</a>
-    </div>
-    <div class="list">
-      {% for doc in pending_statements %}
-        <a class="list-item" href="{{ url_with('/documents/' ~ doc.id, group=ctx.group.id) }}">
-          <div>
-            <div class="list-title">{{ doc.title }}</div>
-            <div class="muted small">{{ doc.student.full_name if doc.student else '—' }} · {{ doc.issued_at|date_short }}</div>
-          </div>
-          <span class="badge warn">На рассмотрении</span>
-        </a>
-      {% endfor %}
-    </div>
-  </section>
-{% endif %}
 
 <div class="sync-row">
   {% if last_sync %}

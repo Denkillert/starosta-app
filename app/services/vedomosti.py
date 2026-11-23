@@ -29,7 +29,7 @@ RU_MONTHS_GEN = (
 VISIBLE_DOC_STATUSES = {
     DocType.CERTIFICATE: {DocStatus.ACTIVE, DocStatus.APPROVED},
     DocType.ORDER: {DocStatus.ACTIVE, DocStatus.APPROVED},
-    DocType.STATEMENT: {DocStatus.PENDING, DocStatus.APPROVED, DocStatus.ACTIVE},
+    DocType.STATEMENT: {DocStatus.ACTIVE, DocStatus.APPROVED},
 }
 
 # Бланк рассчитан на 31 день: колонки 1..31 есть всегда, лишние остаются пустыми.

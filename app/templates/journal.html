@@ -17,10 +17,10 @@
   </div>
 </section>
 
-{% if excluded_subjects %}
+{% if exclusion_notes %}
   <div class="note card small">
     Не учитываются в посещаемости:
-    {% for subject in excluded_subjects %}{{ subject.name }}{% if not loop.last %}, {% endif %}{% endfor %}.
+    {% for note in exclusion_notes %}{{ note }}{% if not loop.last %}, {% endif %}{% endfor %}.
     Пары по ним остаются в расписании, но в журнале не отмечаются.
     {% if ctx.is_staff %}
       <a href="{{ url_with('/students', group=ctx.group.id) }}#subjects">Настроить</a>

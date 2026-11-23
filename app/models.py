@@ -171,6 +171,32 @@ class GroupSubjectSetting(Base, TimestampMixin):
     excluded: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
 
+class GroupTeacherSetting(Base, TimestampMixin):
+    """Исключение пар конкретного преподавателя внутри предмета.
+
+    Нужно, когда у предмета два потока: например, обычная физкультура и
+    физкультура-факультатив. Позволяет не учитывать только «Факультатив»,
+    не скрывая пары основного преподавателя.
+    """
+
+    __tablename__ = "group_teacher_settings"
+    __table_args__ = (
+        UniqueConstraint(
+            "group_id", "subject_id", "teacher", name="uq_group_teacher_setting"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    group_id: Mapped[int] = mapped_column(
+        ForeignKey("groups.id", ondelete="CASCADE"), nullable=False
+    )
+    subject_id: Mapped[int] = mapped_column(
+        ForeignKey("subjects.id", ondelete="CASCADE"), nullable=False
+    )
+    teacher: Mapped[str] = mapped_column(String(255), nullable=False)
+    excluded: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
+
 class Lesson(Base, TimestampMixin):
     """Шаблон пары: «каждый вторник 10:05–11:25, недели 2, 4, 6…»."""
 
