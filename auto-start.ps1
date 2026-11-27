@@ -80,6 +80,26 @@ function Stop-Cloudflared {
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 }
 
+function Test-HealthUrl {
+    # cloudflared может выдать адрес, но так и не подключиться к edge:
+    # снаружи Cloudflare отвечает 530, а телефон показывает пустую страницу.
+    # Поэтому после запуска проверяем именно /health через интернет.
+    param(
+        [string]$Url,
+        [int]$Attempts = 5
+    )
+    for ($i = 0; $i -lt $Attempts; $i++) {
+        try {
+            $response = Invoke-WebRequest -Uri "$Url/health" -UseBasicParsing -TimeoutSec 10
+            if ($response.StatusCode -eq 200 -and $response.Content -match '"status"\s*:\s*"ok"') {
+                return $true
+            }
+        } catch { }
+        if ($i -lt $Attempts - 1) { Start-Sleep -Seconds 2 }
+    }
+    return $false
+}
+
 function Write-Step([string]$text) {
     Write-Host ""
     Write-Host "== $text" -ForegroundColor Cyan
@@ -169,6 +189,16 @@ if ($provider -ne 'ssh') {
     Start-Process -FilePath 'cmd.exe' -ArgumentList '/k', "`"$tunnelCmd`"" -WorkingDirectory $root
     $tunnelUrl = Wait-TunnelUrl -Paths @($errLog) -Pattern $urlPatternCloudflare -Attempts 40
     if ($tunnelUrl) { $tunnelKind = 'cloudflare' }
+}
+
+if ($tunnelUrl -and $tunnelKind -eq 'cloudflare') {
+    Write-Host "  Проверяю адрес через интернет..." -ForegroundColor DarkGray
+    if (-not (Test-HealthUrl -Url $tunnelUrl)) {
+        Write-Host "  cloudflared не отвечает снаружи — переключаюсь на SSH-туннель." -ForegroundColor Yellow
+        Stop-Cloudflared
+        $tunnelUrl = $null
+        $tunnelKind = ''
+    }
 }
 
 if (-not $tunnelUrl -and $provider -eq 'cloudflare') {

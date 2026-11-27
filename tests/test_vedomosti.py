@@ -26,6 +26,18 @@ def _first_occurrence(db, group_id: int) -> LessonOccurrence:
     )
 
 
+def _first_retakeable(db, group_id: int) -> LessonOccurrence:
+    return next(
+        occurrence
+        for occurrence in db.scalars(
+            select(LessonOccurrence)
+            .where(LessonOccurrence.group_id == group_id)
+            .order_by(LessonOccurrence.date, LessonOccurrence.id)
+        ).all()
+        if attendance_service.is_retakeable(occurrence.lesson.kind)
+    )
+
+
 def test_order_requires_number_and_excuses_with_time_window(db, seeded):
     occurrence = _first_occurrence(db, seeded["group_id"])
     member = db.get(Membership, seeded["members"][0])
@@ -74,7 +86,7 @@ def test_order_requires_number_and_excuses_with_time_window(db, seeded):
 
 
 def test_month_matrix_and_printable_forms(db, seeded):
-    occurrence = _first_occurrence(db, seeded["group_id"])
+    occurrence = _first_retakeable(db, seeded["group_id"])
     member = db.get(Membership, seeded["members"][1])
     group = db.get(Group, seeded["group_id"])
     user = db.get(User, seeded["user_id"])
@@ -108,6 +120,70 @@ def test_month_matrix_and_printable_forms(db, seeded):
     assert paid.entries_count >= 1
     assert paid.total > 0
     assert vedomosti.render_paid(paid)[:2] == b"PK"
+
+
+def test_lectures_are_not_retaken(db, seeded):
+    """Пропуск лекции виден в ведомости, но часов отработки не даёт."""
+    group = db.get(Group, seeded["group_id"])
+    user = db.get(User, seeded["user_id"])
+    member = db.get(Membership, seeded["members"][0])
+    occurrences = list(
+        db.scalars(
+            select(LessonOccurrence)
+            .where(LessonOccurrence.group_id == group.id)
+            .order_by(LessonOccurrence.date, LessonOccurrence.id)
+        ).all()
+    )
+    lecture = next(
+        occurrence
+        for occurrence in occurrences
+        if occurrence.lesson.kind == "лек." and occurrence.lesson.subgroup is None
+    )
+    month = (lecture.date.year, lecture.date.month)
+    practice = next(
+        occurrence
+        for occurrence in occurrences
+        if attendance_service.is_retakeable(occurrence.lesson.kind)
+        and occurrence.lesson.subgroup is None
+        and (occurrence.date.year, occurrence.date.month) == month
+    )
+
+    attendance_service.mark(
+        db,
+        occurrence=lecture,
+        member=member,
+        status=AttendanceStatus.ABSENT,
+        actor=user,
+    )
+    matrix = attendance_service.month_matrix(db, group.id, *month)
+    student = next(row for row in matrix.students if row.member.id == member.id)
+    assert student.absent_hours == attendance_service.HOURS_PER_LESSON
+    assert matrix.paid_entries == []
+
+    attendance_service.mark(
+        db,
+        occurrence=practice,
+        member=member,
+        status=AttendanceStatus.ABSENT,
+        actor=user,
+    )
+    matrix = attendance_service.month_matrix(db, group.id, *month)
+    student = next(row for row in matrix.students if row.member.id == member.id)
+    assert student.absent_hours == attendance_service.HOURS_PER_LESSON * 2
+    assert matrix.paid_entries
+    assert all(
+        attendance_service.is_retakeable(entry.kind)
+        for entry in matrix.paid_entries
+    )
+    assert all(entry.subject != lecture.lesson.subject.name for entry in matrix.paid_entries)
+
+    paid = vedomosti.paid_report(db, group, *month)
+    assert paid.entries_count == len(matrix.paid_entries)
+    assert all(
+        entry.kind != "лек."
+        for paid_group in paid.groups
+        for entry in paid_group.entries
+    )
 
 
 def test_order_time_window_skips_uncovered_lessons(db, seeded):
@@ -144,6 +220,63 @@ def test_order_time_window_skips_uncovered_lessons(db, seeded):
         )
     ).all()
     assert rows == []
+
+
+def test_order_time_window_applies_to_every_day(db, seeded):
+    """Время «с 11:55» действует в каждом дне периода, а не только в первый."""
+    group = db.get(Group, seeded["group_id"])
+    user = db.get(User, seeded["user_id"])
+    member = db.get(Membership, seeded["members"][0])
+
+    occurrences = list(
+        db.scalars(
+            select(LessonOccurrence)
+            .where(LessonOccurrence.group_id == group.id)
+            .order_by(LessonOccurrence.date, LessonOccurrence.id)
+        ).all()
+    )
+    # 2–4 сентября: в каждом дне есть пары и до, и после 11:55.
+    first, last = date(2026, 9, 2), date(2026, 9, 4)
+    by_date: dict[date, list[LessonOccurrence]] = {}
+    for occurrence in occurrences:
+        if first <= occurrence.date <= last:
+            by_date.setdefault(occurrence.date, []).append(occurrence)
+    assert set(by_date) == {first, first.replace(day=3), last}
+
+    documents_service.create_document(
+        db,
+        group=group,
+        author=user,
+        type_=DocType.ORDER,
+        number="187",
+        student_id=member.id,
+        valid_from=first,
+        valid_to=last,
+        valid_from_time=time(11, 55),
+        status=DocStatus.ACTIVE,
+    )
+
+    excused = {
+        row.occurrence_id
+        for row in db.scalars(
+            select(Attendance).where(
+                Attendance.member_id == member.id,
+                Attendance.status == AttendanceStatus.EXCUSED,
+            )
+        ).all()
+    }
+    for day, day_occurrences in by_date.items():
+        for occurrence in day_occurrences:
+            if occurrence.lesson.start_time < time(11, 55):
+                assert occurrence.id not in excused, (
+                    f"{day} {occurrence.lesson.start_time:%H:%M}: "
+                    "пара до 11:55 не должна быть «У»"
+                )
+            else:
+                assert occurrence.id in excused, (
+                    f"{day} {occurrence.lesson.start_time:%H:%M}: "
+                    "пара после 11:55 должна быть «У»"
+                )
 
 
 def _grid(table) -> list[int]:

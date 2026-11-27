@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+from datetime import date, datetime, time
 from pathlib import Path
+from urllib.parse import unquote
 
 from sqlalchemy import select
 
 from app.config import settings
-from app.models import Subject
+from app.constants import OccurrenceStatus
+from app.models import Lesson, LessonOccurrence, Membership, Subject
 from app.security import sign_file_token
 from app.services import attendance as attendance_service
 
@@ -18,6 +21,65 @@ def test_dashboard_renders(api_client):
     # Настройка учёта пропусков должна быть доступна старосте с главной.
     assert "Учёт пропусков" in response.text
     assert "#subjects" in response.text
+
+
+def test_dashboard_hero_uses_member_subgroup(api_client, db, seeded, monkeypatch):
+    fixed_day = date(2026, 9, 6)
+    fixed_now = datetime(2026, 9, 6, 8, 0)
+    monkeypatch.setattr("app.routers.web.today_local", lambda: fixed_day)
+    monkeypatch.setattr("app.routers.web.now_local", lambda: fixed_now)
+
+    staff = db.scalar(
+        select(Membership).where(
+            Membership.user_id == seeded["user_id"],
+            Membership.group_id == seeded["group_id"],
+        )
+    )
+    assert staff is not None
+    staff.subgroup = 2
+
+    own_subject = Subject(name="Пара второй подгруппы")
+    other_subject = Subject(name="Пара первой подгруппы")
+    db.add_all([own_subject, other_subject])
+    db.flush()
+
+    start, end = time(10, 5), time(11, 25)
+    for subject, subgroup, key in (
+        (other_subject, "1 группа", "test-subgroup-1"),
+        (own_subject, "2 группа", "test-subgroup-2"),
+    ):
+        lesson = Lesson(
+            group_id=seeded["group_id"],
+            subject_id=subject.id,
+            term=1,
+            day_of_week=fixed_day.weekday(),
+            start_time=start,
+            end_time=end,
+            kind="лаб.",
+            room="101",
+            teacher="Преподаватель",
+            subgroup=subgroup,
+            weeks=[],
+            source_key=key,
+            is_active=True,
+        )
+        db.add(lesson)
+        db.flush()
+        db.add(
+            LessonOccurrence(
+                lesson_id=lesson.id,
+                group_id=seeded["group_id"],
+                date=fixed_day,
+                status=OccurrenceStatus.SCHEDULED,
+            )
+        )
+    db.commit()
+
+    page = api_client.get("/")
+    assert page.status_code == 200, page.text
+    hero = page.text.split('class="hero card"', 1)[1].split("</section>", 1)[0]
+    assert "Пара второй подгруппы" in hero
+    assert "Пара первой подгруппы" not in hero
 
 
 def test_proxied_request_requires_telegram_auth(api_client):
@@ -100,6 +162,34 @@ def test_reports_page_has_month_vedomosti(api_client):
     assert "/reports/propuski.docx" in response.text
     assert "/reports/paid.docx" in response.text
     assert "token=" in response.text
+
+
+def test_reports_page_lets_choose_any_month(api_client):
+    # Даже в начале нового месяца можно открыть ведомость за прошедший:
+    # месяц выбирается списком, а не только текущим.
+    response = api_client.get("/reports", params={"month": "2026-09"})
+    assert response.status_code == 200, response.text
+    assert "Сентябрь 2026" in response.text
+    assert "01.09.2026" in response.text
+    assert "30.09.2026" in response.text
+    assert 'name="month"' in response.text
+    assert "month=2026-09" in response.text
+    # В списке есть и соседние месяцы, за которые есть пары.
+    assert "Октябрь 2026" in response.text
+
+
+def test_reports_docx_for_chosen_month(api_client):
+    response = api_client.get("/reports/propuski.docx", params={"month": "2026-09"})
+    assert response.status_code == 200, response.text
+    assert response.content[:2] == b"PK"
+    disposition = unquote(response.headers["content-disposition"])
+    assert "Сентябрь 2026" in disposition
+
+    response = api_client.get("/reports/paid.docx", params={"month": "2026-09"})
+    assert response.status_code == 200, response.text
+    assert response.content[:2] == b"PK"
+    disposition = unquote(response.headers["content-disposition"])
+    assert "Сентябрь 2026" in disposition
 
 
 def test_reports_docx_opens_with_token_without_cookie(client, seeded, monkeypatch):

@@ -40,6 +40,7 @@ from ..services import schedule as schedule_service
 from ..services import vedomosti as vedomosti_service
 from ..utils import (
     format_period,
+    lesson_fits_member,
     now_local,
     parse_date,
     parse_int,
@@ -167,10 +168,16 @@ def dashboard(request: Request, db: DbSession, user: CurrentUser):
     week = schedule_service.week_for_date(weeks, today)
 
     views = attendance_service.day_overview(db, ctx.group.id, today, terms=term)
+    own = ctx.membership
+    # «Ближайшая пара» — личная: студент подгруппы 2 не должен видеть пару
+    # подгруппы 1, даже если она стоит в то же время и идёт первой по списку.
+    personal_views = (
+        [view for view in views if view.applies(own)] if own is not None else views
+    )
     now = now_local().time()
     upcoming = [
         view
-        for view in views
+        for view in personal_views
         if view.occurrence.status == OccurrenceStatus.SCHEDULED
         and view.occurrence.lesson.end_time >= now
     ]
@@ -180,7 +187,15 @@ def dashboard(request: Request, db: DbSession, user: CurrentUser):
         for o in schedule_service.list_day(db, ctx.group.id, tomorrow)
         if o.lesson.term == term
         and o.status != OccurrenceStatus.CANCELLED
+        and (
+            ctx.is_staff
+            or own is None
+            or lesson_fits_member(o.lesson.subgroup, own.subgroup)
+        )
     ]
+    # Студенту показываем только пары его подгруппы; старосте — всю группу,
+    # чтобы он видел обе подгруппы для отметок.
+    visible_views = views if ctx.is_staff else personal_views
 
     month_start = today.replace(day=1)
     stats = attendance_service.summary(db, ctx.group.id, month_start, today)
@@ -206,7 +221,7 @@ def dashboard(request: Request, db: DbSession, user: CurrentUser):
         tomorrow=tomorrow,
         term=term,
         week=week,
-        views=views,
+        views=visible_views,
         upcoming=upcoming,
         tomorrow_lessons=tomorrow_lessons,
         stats=stats,
@@ -576,6 +591,21 @@ def reports_page(request: Request, db: DbSession, user: CurrentUser):
     report = vedomosti_service.propuski_report(db, ctx.group, year, month)
     paid = vedomosti_service.paid_report(db, ctx.group, year, month)
 
+    # Список месяцев: все, за которые в группе есть пары, плюс текущий и
+    # выбранный. Так ведомость можно скачать за любой месяц в любую дату.
+    month_keys = {
+        (year, month),
+        (today.year, today.month),
+        *attendance_service.available_months(db, ctx.group.id),
+    }
+    month_options = [
+        {
+            "value": _month_value(item_year, item_month),
+            "label": f"{vedomosti_service.RU_MONTHS_NOM[item_month - 1]} {item_year}",
+        }
+        for item_year, item_month in sorted(month_keys, reverse=True)
+    ]
+
     if month == 1:
         prev_year, prev_month = year - 1, 12
     else:
@@ -592,6 +622,7 @@ def reports_page(request: Request, db: DbSession, user: CurrentUser):
         report=report,
         paid=paid,
         month_value=_month_value(year, month),
+        month_options=month_options,
         prev_month=_month_value(prev_year, prev_month),
         next_month=_month_value(next_year, next_month),
         today=today,

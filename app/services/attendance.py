@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date, datetime, time, timedelta
+from datetime import date, time, timedelta
 
 from sqlalchemy import and_, case, delete, func, not_, or_, select
 from sqlalchemy.orm import Session
@@ -42,6 +42,17 @@ STATUS_SYMBOL = {
     AttendanceStatus.ABSENT: "Н",
     AttendanceStatus.EXCUSED: "У",
 }
+
+# Отрабатываются только практические и лабораторные занятия. Лекции, семинары,
+# зачёты и экзамены остаются в пропусках, но в ведомость платных отработок
+# не попадают.
+RETAKE_KINDS = ("пр", "лаб")
+
+
+def is_retakeable(kind: str | None) -> bool:
+    """Нужно ли отрабатывать пару такого вида."""
+    normalized = (kind or "").strip().lower().rstrip(".").strip()
+    return normalized.startswith(RETAKE_KINDS)
 
 def effective_status(row: Attendance | None) -> str:
     if row is None:
@@ -986,15 +997,19 @@ def _document_students(doc) -> list[Membership]:
         return [doc.student]
     return []
 
-def _document_window(doc) -> tuple[datetime, datetime] | None:
-    """Возвращает точный временной интервал действия документа."""
+def _document_daily_window(doc) -> tuple[time, time] | None:
+    """Суточное окно действия документа.
+
+    Время начала и окончания применяется к каждому дню периода, а не только
+    к первому и последнему. Поэтому распоряжение «с 16.11 11:55 по 18.11»
+    освобождает 18.11 только с 11:55, а не весь день.
+    """
     if not doc.valid_from:
         return None
-    start_day = doc.valid_from
-    end_day = doc.valid_to or doc.valid_from
-    start = datetime.combine(start_day, doc.valid_from_time or time.min)
-    end = datetime.combine(end_day, doc.valid_to_time or time.max)
-    return start, end
+    return (
+        doc.valid_from_time or time.min,
+        doc.valid_to_time or time.max,
+    )
 
 def apply_document(db: Session, doc) -> int:
     if doc.type not in (DocType.ORDER, DocType.CERTIFICATE, DocType.STATEMENT):
@@ -1003,20 +1018,23 @@ def apply_document(db: Session, doc) -> int:
         return 0
 
     students = _document_students(doc)
-    window = _document_window(doc)
+    window = _document_daily_window(doc)
     if not students or window is None:
         doc.meta = {**(doc.meta or {}), "excused_lessons": 0}
         return 0
 
-    start, end = window
-    if start > end:
+    window_start, window_end = window
+    if window_start > window_end:
         doc.meta = {**(doc.meta or {}), "excused_lessons": 0}
         return 0
 
+    start_day = doc.valid_from
+    end_day = doc.valid_to or doc.valid_from
+
     stmt = select(LessonOccurrence).where(
         LessonOccurrence.group_id == doc.group_id,
-        LessonOccurrence.date >= start.date(),
-        LessonOccurrence.date <= end.date(),
+        LessonOccurrence.date >= start_day,
+        LessonOccurrence.date <= end_day,
         LessonOccurrence.status == OccurrenceStatus.SCHEDULED,
     )
     if doc.lesson_ids:
@@ -1027,10 +1045,12 @@ def apply_document(db: Session, doc) -> int:
     for occurrence in db.scalars(stmt).all():
         if lesson_is_excluded(occurrence.lesson, rules):
             continue
-        occ_start = datetime.combine(occurrence.date, occurrence.lesson.start_time)
-        occ_end = datetime.combine(occurrence.date, occurrence.lesson.end_time)
-        # Ключевая проверка: пересекается ли время пары с временем действия документа
-        if occ_start < end and occ_end > start:
+        # Окно времени одно и то же в каждом дне периода: пара освобождается,
+        # только если пересекается с ним.
+        if (
+            occurrence.lesson.start_time < window_end
+            and occurrence.lesson.end_time > window_start
+        ):
             occurrences.append(occurrence)
 
     if not occurrences:
@@ -1124,6 +1144,21 @@ def revert_document(db: Session, doc) -> int:
     doc.meta = {**(doc.meta or {}), "excused_lessons": 0}
     return changed
 
+def available_months(db: Session, group_id: int) -> list[tuple[int, int]]:
+    """Месяцы, за которые в группе есть пары.
+
+    Нужны для выбора месяца ведомости: даже в начале нового месяца можно
+    открыть и скачать ведомость за любой прошедший месяц.
+    """
+    days = db.scalars(
+        select(LessonOccurrence.date)
+        .where(LessonOccurrence.group_id == group_id)
+        .distinct()
+    ).all()
+    months = {(day.year, day.month) for day in days if day is not None}
+    return sorted(months, reverse=True)
+
+
 def month_matrix(
     db: Session, group_id: int, year: int, month: int
 ) -> MonthData:
@@ -1178,16 +1213,19 @@ def month_matrix(
                 item.excused_hours += hours
             else:
                 item.absent_hours += hours
-                data.paid_entries.append(
-                    PaidEntry(
-                        member=member,
-                        day=occurrence.date,
-                        subject=occurrence.lesson.subject.name,
-                        teacher=occurrence.lesson.teacher,
-                        kind=occurrence.lesson.kind,
-                        hours=hours,
+                # Лекции не отрабатываются: в платную ведомость попадают
+                # только практические и лабораторные занятия.
+                if is_retakeable(occurrence.lesson.kind):
+                    data.paid_entries.append(
+                        PaidEntry(
+                            member=member,
+                            day=occurrence.date,
+                            subject=occurrence.lesson.subject.name,
+                            teacher=occurrence.lesson.teacher,
+                            kind=occurrence.lesson.kind,
+                            hours=hours,
+                        )
                     )
-                )
 
     data.students = [students[member.id] for member in members]
     return data

@@ -84,6 +84,12 @@ function Get-CloudflaredProcesses {
     )
 }
 
+function Stop-Cloudflared {
+    foreach ($proc in (Get-CloudflaredProcesses)) {
+        Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Test-LocalServer {
     try {
         $response = Invoke-WebRequest -Uri "http://127.0.0.1:$Port/health" -UseBasicParsing -TimeoutSec 5
@@ -94,12 +100,18 @@ function Test-LocalServer {
 }
 
 function Test-PublicUrl([string]$Url) {
-    try {
-        $response = Invoke-WebRequest -Uri "$Url/health" -UseBasicParsing -TimeoutSec 15
-        return ($response.StatusCode -eq 200)
-    } catch {
-        return $false
+    # Проверяем не только код ответа, но и тело: при подмене DNS провайдер
+    # может вернуть чужую страницу с кодом 200. Нам нужен именно наш /health.
+    for ($i = 0; $i -lt 2; $i++) {
+        try {
+            $response = Invoke-WebRequest -Uri "$Url/health" -UseBasicParsing -TimeoutSec 12
+            if ($response.StatusCode -eq 200 -and $response.Content -match '"status"\s*:\s*"ok"') {
+                return $true
+            }
+        } catch { }
+        if ($i -eq 0) { Start-Sleep -Seconds 2 }
     }
+    return $false
 }
 
 function Get-LastUrl([string]$Path, [string]$Pattern) {
@@ -275,11 +287,22 @@ while ($true) {
             }
         } elseif ($cfProcesses.Count -gt 0) {
             $url = Get-LastUrl $cfLog $urlPatternCloudflare
-            if ($url) {
-                # cloudflared проверяем по логу: у части провайдеров
-                # *.trycloudflare.com подменяется DNS и localhost-проверка
-                # врёт. Процесс жив и адрес новый — этого достаточно.
+            if ($url -and (Test-PublicUrl $url)) {
+                $tunnelMisses = 0
                 Update-PublicUrl $url
+            } elseif ($url) {
+                # Процесс cloudflared может быть жив, а соединение с edge —
+                # потеряно: тогда Cloudflare отдаёт 530, и телефон видит пустую
+                # страницу. Поэтому проверяем адрес, а не только процесс.
+                $tunnelMisses++
+                Write-Watch "Адрес $url не отвечает ($tunnelMisses/3)"
+                if ($tunnelMisses -ge 3 -and ((Get-Date) - $lastTunnelStart).TotalSeconds -ge 60) {
+                    Write-Watch 'cloudflared не держит соединение — переключаюсь на SSH-туннель'
+                    Stop-Cloudflared
+                    Start-SshTunnel
+                    $lastTunnelStart = Get-Date
+                    $tunnelMisses = 0
+                }
             } elseif (((Get-Date) - $lastTunnelStart).TotalSeconds -ge 90) {
                 Start-CloudflareTunnel
                 $lastTunnelStart = Get-Date
