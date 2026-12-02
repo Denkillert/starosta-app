@@ -101,7 +101,23 @@ def url_with(path: str, **params) -> str:
     return f"{path}?{urlencode(clean)}" if clean else path
 
 
+def _static_version() -> str:
+    """Версия статики для сброса кэша Telegram WebView.
+
+    У Telegram Web на ноутбуке app.js мог оставаться старым и не отдавать
+    ссылки на файлы системному браузеру. Меняем query при изменении файлов.
+    """
+    stamps = []
+    for name in ("app.js", "style.css"):
+        try:
+            stamps.append(str(int((BASE_DIR / "app" / "static" / name).stat().st_mtime)))
+        except OSError:
+            stamps.append("0")
+    return "-".join(stamps)
+
+
 templates.env.globals["url_with"] = url_with
+templates.env.globals["static_version"] = _static_version()
 templates.env.globals.update(
     {
         "DocType": DocType,

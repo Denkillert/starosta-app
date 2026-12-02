@@ -35,13 +35,24 @@
   </div>
 {% endif %}
 
-{% if not views %}
+{% if not views and not moved_out %}
   <section class="card callout">
     <h2 class="card-title">В этот день пар нет</h2>
     <p class="muted">Если пары нет в расписании вуза, её нет и здесь.</p>
     <a class="btn btn-ghost" href="{{ url_with('/schedule', group=ctx.group.id, date=day|iso) }}">Открыть расписание</a>
   </section>
 {% else %}
+  {% if moved_out %}
+    <div class="moved-out small">
+      {% for occurrence in moved_out %}
+        <div>
+          ↪ Пара «{{ occurrence.lesson.subject.name }}» перенесена на
+          {{ occurrence.date|date_short }}, {{ occurrence.start_time|hm }}.
+        </div>
+      {% endfor %}
+    </div>
+  {% endif %}
+  {% if views %}
   <section class="card att-card">
     <div class="att-scroll">
       <table class="att-table">
@@ -52,9 +63,12 @@
               <th class="att-lesson-col">
                 <span class="att-subject">{{ view.lesson.subject.name }}</span>
                 <span class="att-time">
-                  {{ view.lesson.start_time|hm }}–{{ view.lesson.end_time|hm }}{% if view.lesson.room %} · ауд. {{ view.lesson.room }}{% endif %}
+                  {{ view.occurrence.start_time|hm }}–{{ view.occurrence.end_time|hm }}{% if view.lesson.room %} · ауд. {{ view.lesson.room }}{% endif %}
                 </span>
                 {% if view.lesson.subgroup %}<span class="att-room">{{ view.lesson.subgroup }}</span>{% endif %}
+                {% if view.occurrence.status == 'moved' and view.occurrence.moved_from_date %}
+                  <span class="att-moved">↪ с {{ view.occurrence.moved_from_date|date_short }}</span>
+                {% endif %}
                 <span class="att-count{% if view.marked %} is-partial{% endif %}" data-att-count="{{ view.occurrence.id }}">
                   <b data-att-present>{{ view.present }}</b>/<span data-att-total>{{ view.total }}</span> присутствуют
                 </span>
@@ -132,6 +146,7 @@
       </form>
     {% endif %}
   </section>
+  {% endif %}
 
   {% if ctx.is_staff %}
     <div class="att-commit" data-att-commit data-group="{{ ctx.group.id }}" hidden>

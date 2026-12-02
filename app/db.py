@@ -54,6 +54,11 @@ _COMPAT_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
         ("valid_to_time", "TIME NULL"),
     ),
     "attendance": (("previous_status", "VARCHAR(16) NULL"),),
+    "lesson_occurrences": (
+        ("moved_from_date", "DATE NULL"),
+        ("start_time_override", "TIME NULL"),
+        ("end_time_override", "TIME NULL"),
+    ),
 }
 
 
@@ -84,19 +89,18 @@ def _migrate_document_types() -> None:
 
 
 def _migrate_statements_as_facts() -> None:
-    """Заявление — факт на одну дату, а не заявка на одобрение.
+    """Заявление — сразу действующий факт, а не заявка на одобрение.
 
     Раньше заявление создавалось со статусом «на рассмотрении» и не ставило
-    «У». Теперь у него одна дата (дата заявления), и оно действует сразу.
-    Отозванные и архивные заявления не воскрешаем.
+    «У». Теперь у него есть период действия (по умолчанию — дата заявления),
+    и оно действует сразу. Отозванные и архивные заявления не воскрешаем.
     """
     with engine.begin() as connection:
         connection.execute(
             text(
                 "UPDATE documents SET "
                 "valid_from = COALESCE(valid_from, issued_at, date('now')), "
-                "valid_to = COALESCE(valid_to, issued_at, valid_from, date('now')), "
-                "valid_from_time = NULL, valid_to_time = NULL "
+                "valid_to = COALESCE(valid_to, valid_from, issued_at, date('now')) "
                 "WHERE type = 'statement'"
             )
         )
@@ -113,7 +117,7 @@ def _apply_active_statements() -> None:
     """Пересчитывает «У» для действующих заявлений после миграции.
 
     Идемпотентно: снимает отметки, поставленные этим заявлением, и ставит их
-    заново на пары его даты. Нужно, чтобы старые заявления, созданные до
+    заново на пары его периода. Нужно, чтобы старые заявления, созданные до
     изменения, начали работать без ручного редактирования.
     """
     from .constants import DocStatus, DocType

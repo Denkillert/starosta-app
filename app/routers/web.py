@@ -7,6 +7,7 @@ from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
+from starlette.concurrency import run_in_threadpool
 
 from ..config import settings
 from ..constants import (
@@ -39,6 +40,7 @@ from ..services import notify as notify_service
 from ..services import schedule as schedule_service
 from ..services import vedomosti as vedomosti_service
 from ..utils import (
+    format_date,
     format_period,
     lesson_fits_member,
     now_local,
@@ -178,14 +180,14 @@ def dashboard(request: Request, db: DbSession, user: CurrentUser):
     upcoming = [
         view
         for view in personal_views
-        if view.occurrence.status == OccurrenceStatus.SCHEDULED
-        and view.occurrence.lesson.end_time >= now
+        if view.occurrence.status != OccurrenceStatus.CANCELLED
+        and view.occurrence.end_time >= now
     ]
     tomorrow = today + timedelta(days=1)
     tomorrow_lessons = [
         o
         for o in schedule_service.list_day(db, ctx.group.id, tomorrow)
-        if o.lesson.term == term
+        if (o.lesson.term == term or o.status == OccurrenceStatus.MOVED)
         and o.status != OccurrenceStatus.CANCELLED
         and (
             ctx.is_staff
@@ -249,15 +251,24 @@ def schedule_page(request: Request, db: DbSession, user: CurrentUser):
     start, end, grouped = schedule_service.list_week(db, ctx.group.id, day)
     weeks = schedule_service.list_weeks(db, ctx.group.id, term)
     week = schedule_service.week_for_date(weeks, day)
+    # Пары, перенесённые с этой недели на другие дни: на исходной дате
+    # показываем пометку, чтобы не казалось, что пара пропала.
+    moved_from: dict[date, list] = {
+        start + timedelta(days=offset): [] for offset in range(7)
+    }
+    for occurrence in schedule_service.moved_out(db, ctx.group.id, start, end):
+        if occurrence.moved_from_date in moved_from:
+            moved_from[occurrence.moved_from_date].append(occurrence)
     days = [
         {
             "date": start + timedelta(days=offset),
             "lessons": [
                 o
                 for o in grouped[start + timedelta(days=offset)]
-                if o.lesson.term == term
+                if (o.lesson.term == term or o.status == OccurrenceStatus.MOVED)
                 and o.status != OccurrenceStatus.CANCELLED
             ],
+            "moved_out": moved_from[start + timedelta(days=offset)],
         }
         for offset in range(7)
     ]
@@ -308,6 +319,11 @@ def journal_page(request: Request, db: DbSession, user: CurrentUser):
 
     views = attendance_service.day_overview(db, ctx.group.id, day, terms=term)
     roster = attendance_service.roster(db, ctx.group.id)
+    moved_out = [
+        occurrence
+        for occurrence in schedule_service.moved_out(db, ctx.group.id, day, day)
+        if occurrence.lesson.term == term
+    ]
 
     return render(
         request,
@@ -319,6 +335,7 @@ def journal_page(request: Request, db: DbSession, user: CurrentUser):
         prev_day=day - timedelta(days=1),
         next_day=day + timedelta(days=1),
         today=today,
+        moved_out=moved_out,
         exclusion_notes=attendance_service.exclusion_notes(db, ctx.group.id),
     )
 
@@ -458,6 +475,24 @@ def document_detail(doc_id: int, request: Request, db: DbSession, user: CurrentU
         allowed=allowed,
         excused_count=excused_count,
     )
+
+
+@router.get("/documents/{doc_id}/edit")
+def document_edit(doc_id: int, request: Request, db: DbSession, user: CurrentUser):
+    ctx = build_context(request, db, user, page="documents")
+    if ctx.group is None:
+        return render(request, "onboarding.html", ctx)
+    if not _ensure_staff(ctx):
+        return _redirect(
+            _back("/stats", ctx),
+            err="Изменять документы может староста или заместитель",
+        )
+
+    document = db.get(Document, doc_id)
+    if document is None or document.group_id != ctx.group.id:
+        raise HTTPException(status_code=404, detail="Документ не найден")
+
+    return render(request, "document_edit.html", ctx, document=document)
 
 
 @router.get("/files/{doc_id}")
@@ -641,24 +676,31 @@ def _download_context(
     *,
     group_id: int | None = None,
 ) -> WebContext:
-    if user is None:
-        payload = verify_file_token(token)
-        if payload is None:
-            raise HTTPException(
-                status_code=401,
-                detail="Ссылка на файл устарела — откройте страницу отчётов заново",
-            )
+    """Контекст скачивания: подписанная ссылка важнее cookie.
+
+    Файл открывается в системном браузере, где cookie может не быть, поэтому
+    сначала проверяем токен из ссылки. Если токен отсутствует или истёк, но
+    пользователь уже вошёл, используем обычную сессию. Так локальный вход
+    (dev-режим) не перекрывает валидную ссылку на файл.
+    """
+    payload = verify_file_token(token)
+    if payload is not None:
         user_id, token_group_id = payload
-        user = db.get(User, user_id)
-        if user is None:
+        token_user = db.get(User, user_id)
+        if token_user is None:
             raise HTTPException(status_code=401, detail="Ссылка на файл устарела")
         if group_id is not None and token_group_id != group_id:
             raise HTTPException(status_code=403, detail="Нет доступа к этой группе")
         ctx = build_context(
-            request, db, user, page="reports", group_id=token_group_id
+            request, db, token_user, page="reports", group_id=token_group_id
         )
-    else:
+    elif user is not None:
         ctx = build_context(request, db, user, page="reports", group_id=group_id)
+    else:
+        raise HTTPException(
+            status_code=401,
+            detail="Ссылка на файл устарела — откройте страницу отчётов заново",
+        )
 
     if ctx.group is None:
         raise HTTPException(status_code=404)
@@ -783,8 +825,8 @@ async def action_create_group(request: Request, db: DbSession, user: CurrentUser
     code = str(form.get("code") or "")
     name = str(form.get("name") or "") or None
     try:
-        group, _membership = groups_service.create_group(
-            db, user=user, code=code, name=name
+        group, _membership = await run_in_threadpool(
+            groups_service.create_group, db, user=user, code=code, name=name
         )
     except groups_service.GroupError as exc:
         return _redirect("/", err=str(exc))
@@ -795,8 +837,11 @@ async def action_create_group(request: Request, db: DbSession, user: CurrentUser
 async def action_join_group(request: Request, db: DbSession, user: CurrentUser):
     form = await request.form()
     try:
-        group, membership = groups_service.join_by_invite(
-            db, user=user, invite_code=str(form.get("invite_code") or "")
+        group, membership = await run_in_threadpool(
+            groups_service.join_by_invite,
+            db,
+            user=user,
+            invite_code=str(form.get("invite_code") or ""),
         )
     except groups_service.GroupError as exc:
         return _redirect("/", err=str(exc))
@@ -830,7 +875,9 @@ async def action_sync(request: Request, db: DbSession, user: CurrentUser):
     if term not in (1, 2):
         term = ctx.term
     try:
-        result = schedule_sync.sync_group(db, ctx.group, term, actor=user)
+        result = await run_in_threadpool(
+            schedule_sync.sync_group, db, ctx.group, term, actor=user
+        )
     except Exception as exc:  # noqa: BLE001 - показываем понятную ошибку в UI
         return _redirect(_form_next(form, "/schedule"), err=f"Ошибка синхронизации: {exc}")
     if result.status == "error":
@@ -860,8 +907,12 @@ async def action_attendance_toggle(request: Request, db: DbSession, user: Curren
         return _redirect(_form_next(form, "/journal"), err="Студент не найден")
 
     try:
-        status = attendance_service.toggle(
-            db, occurrence=occurrence, member=member, actor=user
+        status = await run_in_threadpool(
+            attendance_service.toggle,
+            db,
+            occurrence=occurrence,
+            member=member,
+            actor=user,
         )
     except ValueError as exc:
         return _redirect(
@@ -929,8 +980,12 @@ async def action_attendance_batch(request: Request, db: DbSession, user: Current
             status_code=400,
         )
 
-    saved, errors = attendance_service.apply_changes(
-        db, group_id=ctx.group.id, changes=changes, actor=user
+    saved, errors = await run_in_threadpool(
+        attendance_service.apply_changes,
+        db,
+        group_id=ctx.group.id,
+        changes=changes,
+        actor=user,
     )
     if errors:
         return JSONResponse(
@@ -958,7 +1013,9 @@ async def action_attendance_reset(request: Request, db: DbSession, user: Current
     day = parse_date(str(form.get("date") or ""), today_local())
     if day is None:
         return _redirect(_form_next(form, "/journal"), err="Не указана дата")
-    removed = attendance_service.reset_day(db, ctx.group.id, day, actor=user)
+    removed = await run_in_threadpool(
+        attendance_service.reset_day, db, ctx.group.id, day, actor=user
+    )
     return _redirect(
         _form_next(form, f"/journal?group={ctx.group.id}&date={day}"),
         msg=(
@@ -1003,6 +1060,82 @@ async def action_occurrence_note(
     return _redirect(
         _form_next(form, "/schedule"),
         msg="Заметка сохранена" if occurrence.note else "Заметка удалена",
+    )
+
+
+@router.post("/actions/occurrences/{occurrence_id}/move")
+async def action_occurrence_move(
+    occurrence_id: int, request: Request, db: DbSession, user: CurrentUser
+):
+    form = await request.form()
+    occurrence = db.get(LessonOccurrence, occurrence_id)
+    ctx = build_context(
+        request,
+        db,
+        user,
+        page="schedule",
+        group_id=occurrence.group_id if occurrence else _form_group_id(form),
+    )
+    if ctx.group is None:
+        return _redirect("/", err="Сначала создайте группу")
+    if not _ensure_staff(ctx):
+        return _redirect(
+            _form_next(form, "/schedule"),
+            err="Переносить пары может староста или заместитель",
+        )
+    if occurrence is None or occurrence.group_id != ctx.group.id:
+        return _redirect(_form_next(form, "/schedule"), err="Пара не найдена")
+
+    try:
+        moved = await run_in_threadpool(
+            schedule_service.move_occurrence,
+            db,
+            occurrence,
+            parse_date(str(form.get("date") or ""), None),
+            start_time=_parse_time(form.get("start_time")),
+            end_time=_parse_time(form.get("end_time")),
+            actor=user,
+        )
+    except schedule_service.MoveError as exc:
+        return _redirect(_form_next(form, "/schedule"), err=str(exc))
+    return _redirect(
+        _form_next(form, "/schedule"),
+        msg=f"Пара перенесена на {format_date(moved.date)}",
+    )
+
+
+@router.post("/actions/occurrences/{occurrence_id}/restore")
+async def action_occurrence_restore(
+    occurrence_id: int, request: Request, db: DbSession, user: CurrentUser
+):
+    form = await request.form()
+    occurrence = db.get(LessonOccurrence, occurrence_id)
+    ctx = build_context(
+        request,
+        db,
+        user,
+        page="schedule",
+        group_id=occurrence.group_id if occurrence else _form_group_id(form),
+    )
+    if ctx.group is None:
+        return _redirect("/", err="Сначала создайте группу")
+    if not _ensure_staff(ctx):
+        return _redirect(
+            _form_next(form, "/schedule"),
+            err="Возвращать пары может староста или заместитель",
+        )
+    if occurrence is None or occurrence.group_id != ctx.group.id:
+        return _redirect(_form_next(form, "/schedule"), err="Пара не найдена")
+
+    try:
+        restored = await run_in_threadpool(
+            schedule_service.restore_occurrence, db, occurrence, actor=user
+        )
+    except schedule_service.MoveError as exc:
+        return _redirect(_form_next(form, "/schedule"), err=str(exc))
+    return _redirect(
+        _form_next(form, "/schedule"),
+        msg=f"Пара возвращена на {format_date(restored.date)}",
     )
 
 
@@ -1124,7 +1257,8 @@ async def action_subject_exclusion(
 
     excluded = str(form.get("excluded") or "0") == "1"
     try:
-        attendance_service.set_subject_excluded(
+        await run_in_threadpool(
+            attendance_service.set_subject_excluded,
             db,
             group_id=ctx.group.id,
             subject_id=subject_id,
@@ -1162,7 +1296,8 @@ async def action_teacher_exclusion(
     teacher = str(form.get("teacher") or "").strip()
     excluded = str(form.get("excluded") or "0") == "1"
     try:
-        attendance_service.set_teacher_excluded(
+        await run_in_threadpool(
+            attendance_service.set_teacher_excluded,
             db,
             group_id=ctx.group.id,
             subject_id=subject_id,
@@ -1209,7 +1344,8 @@ async def action_create_document(request: Request, db: DbSession, user: CurrentU
     if single_student and single_student not in student_ids:
         student_ids.append(single_student)
     try:
-        document = documents_service.create_document(
+        document = await run_in_threadpool(
+            documents_service.create_document,
             db,
             group=ctx.group,
             author=user,
@@ -1234,8 +1370,11 @@ async def action_create_document(request: Request, db: DbSession, user: CurrentU
     if upload is not None and getattr(upload, "filename", ""):
         try:
             data = await upload.read()
-            stored = documents_service.save_bytes(data, upload.filename)
-            documents_service.attach_file(
+            stored = await run_in_threadpool(
+                documents_service.save_bytes, data, upload.filename
+            )
+            await run_in_threadpool(
+                documents_service.attach_file,
                 db,
                 document=document,
                 stored_name=stored,
@@ -1251,6 +1390,59 @@ async def action_create_document(request: Request, db: DbSession, user: CurrentU
     return _redirect(
         f"/documents/{document.id}?group={ctx.group.id}",
         msg=f"Документ {document.number or document.title} создан",
+    )
+
+
+@router.post("/actions/documents/{doc_id}/edit")
+async def action_edit_document(
+    doc_id: int, request: Request, db: DbSession, user: CurrentUser
+):
+    form = await request.form()
+    document = db.get(Document, doc_id)
+    ctx = build_context(
+        request,
+        db,
+        user,
+        page="documents",
+        group_id=document.group_id if document else _form_group_id(form),
+    )
+    if ctx.group is None:
+        return _redirect("/", err="Сначала создайте группу")
+    if not _ensure_staff(ctx):
+        return _redirect(f"/documents/{doc_id}", err="Недостаточно прав")
+    if document is None or document.group_id != ctx.group.id:
+        return _redirect("/documents", err="Документ не найден")
+
+    back = f"/documents/{doc_id}/edit?group={ctx.group.id}"
+    fields: dict = {}
+    issued_at = parse_date(str(form.get("issued_at") or ""))
+    if issued_at:
+        fields["issued_at"] = issued_at
+    valid_from = parse_date(str(form.get("valid_from") or ""))
+    if valid_from:
+        fields["valid_from"] = valid_from
+    valid_to = parse_date(str(form.get("valid_to") or ""))
+    if valid_to:
+        fields["valid_to"] = valid_to
+    fields["valid_from_time"] = _parse_time(form.get("valid_from_time"))
+    fields["valid_to_time"] = _parse_time(form.get("valid_to_time"))
+    if document.type == DocType.ORDER:
+        fields["number"] = str(form.get("number") or "").strip() or None
+
+    try:
+        await run_in_threadpool(
+            documents_service.update_document,
+            db,
+            document=document,
+            actor=user,
+            **fields,
+        )
+    except documents_service.DocumentError as exc:
+        return _redirect(back, err=str(exc))
+
+    return _redirect(
+        f"/documents/{document.id}?group={ctx.group.id}",
+        msg="Документ обновлён",
     )
 
 
@@ -1277,7 +1469,8 @@ async def action_document_status(
 
     status = str(form.get("status") or "")
     try:
-        documents_service.set_status(
+        await run_in_threadpool(
+            documents_service.set_status,
             db,
             document=document,
             status=status,
@@ -1319,8 +1512,11 @@ async def action_document_file(
     if upload is None or not getattr(upload, "filename", ""):
         return _redirect(f"/documents/{doc_id}?group={ctx.group.id}", err="Выберите файл")
     try:
-        stored = documents_service.save_bytes(await upload.read(), upload.filename)
-        documents_service.attach_file(
+        stored = await run_in_threadpool(
+            documents_service.save_bytes, await upload.read(), upload.filename
+        )
+        await run_in_threadpool(
+            documents_service.attach_file,
             db,
             document=document,
             stored_name=stored,
@@ -1353,5 +1549,7 @@ async def action_document_delete(
     if document is None or document.group_id != ctx.group.id:
         return _redirect("/documents", err="Документ не найден")
 
-    documents_service.delete_document(db, document=document, actor=user)
+    await run_in_threadpool(
+        documents_service.delete_document, db, document=document, actor=user
+    )
     return _redirect(_back("/documents", ctx), msg="Документ удалён")

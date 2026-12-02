@@ -35,7 +35,7 @@
       <span class="hero-kicker">Ближайшая пара</span>
       <div class="hero-title">{{ next.lesson.subject.name }}</div>
       <div class="hero-meta">
-        {{ next.lesson.start_time|hm }}–{{ next.lesson.end_time|hm }}
+        {{ next.occurrence.start_time|hm }}–{{ next.occurrence.end_time|hm }}
         {% if next.lesson.room %} · ауд. {{ next.lesson.room }}{% endif %}
         {% if next.lesson.subgroup %} · {{ next.lesson.subgroup }}{% endif %}
       </div>
@@ -127,7 +127,7 @@
       {% for view in views %}
         <a class="lesson {{ 'is-cancelled' if view.occurrence.status == 'cancelled' }}"
            href="{{ url_with('/journal', group=ctx.group.id, date=today|iso) }}">
-          <div class="lesson-time">{{ view.lesson.start_time|hm }}<span>{{ view.lesson.end_time|hm }}</span></div>
+          <div class="lesson-time">{{ view.occurrence.start_time|hm }}<span>{{ view.occurrence.end_time|hm }}</span></div>
           <div class="lesson-main">
             <div class="lesson-subject">{{ view.lesson.subject.name }}</div>
             <div class="lesson-meta">
@@ -135,6 +135,9 @@
               {% if view.lesson.room %}ауд. {{ view.lesson.room }}{% endif %}
               {% if view.lesson.subgroup %} · {{ view.lesson.subgroup }}{% endif %}
             </div>
+            {% if view.occurrence.status == 'moved' and view.occurrence.moved_from_date %}
+              <div class="lesson-moved small">↪ перенесена с {{ view.occurrence.moved_from_date|date_short }}</div>
+            {% endif %}
             {% if view.occurrence.status == 'cancelled' %}
               <div class="small bad">Отменена{% if view.occurrence.note %}: {{ view.occurrence.note }}{% endif %}</div>
             {% elif view.lesson.teacher %}

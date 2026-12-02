@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from datetime import date, datetime, time
+import re
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -125,8 +126,62 @@ def test_documents_page_and_form(api_client):
     statement = api_client.get("/documents/new", params={"type": "statement"})
     assert statement.status_code == 200, statement.text
     assert "Дата заявления" in statement.text
+    assert "Действует с" in statement.text
+    assert 'name="valid_from"' in statement.text
+    assert 'name="valid_to"' in statement.text
     assert "На рассмотрении" not in statement.text
     assert "одобрение не требуется" in statement.text
+
+    order = api_client.get("/documents/new", params={"type": "order"})
+    assert order.status_code == 200, order.text
+    number_input = re.search(r'<input name="number"[^>]*>', order.text)
+    assert number_input is not None
+    assert "required" not in number_input.group(0)
+
+
+def test_document_edit_page_and_action(api_client, seeded):
+    first = seeded["first_date"]
+    created = api_client.post(
+        "/actions/documents/create",
+        data={
+            "group": seeded["group_id"],
+            "type": "order",
+            "student_ids": seeded["members"][0],
+            "issued_at": first,
+            "valid_from": first,
+            "valid_to": first,
+        },
+        follow_redirects=False,
+    )
+    assert created.status_code == 303
+    doc_id = int(created.headers["location"].split("?")[0].rstrip("/").split("/")[-1])
+
+    edit_page = api_client.get(f"/documents/{doc_id}/edit")
+    assert edit_page.status_code == 200, edit_page.text
+    assert "Изменить документ" in edit_page.text
+    assert 'name="number"' in edit_page.text
+    assert 'name="valid_from_time"' in edit_page.text
+    assert 'name="valid_to_time"' in edit_page.text
+
+    updated = api_client.post(
+        f"/actions/documents/{doc_id}/edit",
+        data={
+            "group": seeded["group_id"],
+            "number": "777",
+            "issued_at": first,
+            "valid_from": first,
+            "valid_to": first,
+            "valid_from_time": "",
+            "valid_to_time": "",
+        },
+        follow_redirects=False,
+    )
+    assert updated.status_code == 303
+
+    detail = api_client.get(f"/documents/{doc_id}")
+    assert detail.status_code == 200
+    assert "777" in detail.text
+    assert "Изменить даты, номер и время" in detail.text
 
 
 def test_web_attendance_form(api_client, seeded):
@@ -152,6 +207,75 @@ def test_web_attendance_form(api_client, seeded):
     )
     assert response.status_code == 303
     assert "msg" in response.headers["location"]
+
+
+def test_staff_can_move_and_restore_occurrence(api_client, seeded, session_factory):
+    schedule = api_client.get(
+        f"/api/groups/{seeded['group_id']}/schedule",
+        params={"date": seeded["first_date"], "days": 1},
+    ).json()
+    occurrence_id = schedule["days"][0]["occurrences"][0]["id"]
+    original = date.fromisoformat(seeded["first_date"])
+    # Воскресенье: в шаблоне таких пар нет, конфликта по дате не будет.
+    new_day = original + timedelta(days=120)
+    new_day += timedelta(days=(6 - new_day.weekday()) % 7)
+
+    response = api_client.post(
+        f"/actions/occurrences/{occurrence_id}/move",
+        data={
+            "group": seeded["group_id"],
+            "next": f"/schedule?group={seeded['group_id']}",
+            "date": new_day.isoformat(),
+            "start_time": "10:00",
+            "end_time": "11:30",
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    assert "msg" in response.headers["location"]
+
+    with session_factory() as db:
+        occurrence = db.get(LessonOccurrence, occurrence_id)
+        assert occurrence.date == new_day
+        assert occurrence.status == OccurrenceStatus.MOVED
+        assert occurrence.start_time == time(10, 0)
+        assert occurrence.end_time == time(11, 30)
+
+    # На новой дате пара видна, на исходной — пометка о переносе.
+    page = api_client.get(
+        "/schedule",
+        params={"group": seeded["group_id"], "date": new_day.isoformat()},
+    )
+    assert page.status_code == 200
+    assert "перенесена с" in page.text
+    page = api_client.get(
+        "/schedule",
+        params={"group": seeded["group_id"], "date": original.isoformat()},
+    )
+    assert page.status_code == 200
+    assert "Перенесена на" in page.text
+    page = api_client.get(
+        "/journal",
+        params={"group": seeded["group_id"], "date": original.isoformat()},
+    )
+    assert page.status_code == 200
+    assert "перенесена на" in page.text
+
+    response = api_client.post(
+        f"/actions/occurrences/{occurrence_id}/restore",
+        data={
+            "group": seeded["group_id"],
+            "next": f"/schedule?group={seeded['group_id']}",
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+
+    with session_factory() as db:
+        occurrence = db.get(LessonOccurrence, occurrence_id)
+        assert occurrence.date == original
+        assert occurrence.status == OccurrenceStatus.SCHEDULED
+        assert occurrence.moved_from_date is None
 
 
 def test_reports_page_has_month_vedomosti(api_client):
@@ -204,6 +328,26 @@ def test_reports_docx_opens_with_token_without_cookie(client, seeded, monkeypatc
         )
         assert response.status_code == 200, response.text
         assert response.content[:2] == b"PK"
+
+
+def test_reports_docx_token_wins_over_dev_user_without_group(
+    client, seeded, monkeypatch
+):
+    # Локальный dev-вход не должен перекрывать подписанную ссылку: иначе
+    # скачивание из системного браузера отвечает 404, хотя токен валиден.
+    monkeypatch.setattr(settings, "dev_telegram_id", 999000111)
+    token = sign_file_token(user_id=seeded["user_id"], group_id=seeded["group_id"])
+
+    response = client.get(
+        "/reports/propuski.docx",
+        params={
+            "group": seeded["group_id"],
+            "month": "2026-09",
+            "token": token,
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.content[:2] == b"PK"
 
 
 def test_reports_docx_rejects_broken_token(client, seeded, monkeypatch):

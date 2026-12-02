@@ -13,7 +13,7 @@
       {% elif type_ == 'certificate' %}
         Справка подтверждает уважительную причину отсутствия.
       {% else %}
-        Заявление фиксируется как факт: «У» ставится на пары выбранного дня.
+        Заявление фиксируется как факт: «У» ставится на пары выбранного периода.
       {% endif %}
     </p>
   </div>
@@ -44,8 +44,8 @@
   <div class="form-row">
     {% if type_ == 'order' %}
       <label class="field">
-        <span>Номер распоряжения</span>
-        <input name="number" maxlength="64" placeholder="Например, 185" autocomplete="off" required>
+        <span>Номер распоряжения <span class="muted small">(необязательно)</span></span>
+        <input name="number" maxlength="64" placeholder="Например, 185" autocomplete="off">
       </label>
     {% endif %}
     <label class="field">
@@ -54,10 +54,15 @@
     </label>
   </div>
 
-  {% if type_ in ['order', 'certificate'] %}
+  {% if type_ in ['order', 'certificate', 'statement'] %}
     <div class="form-row">
       <label class="field">
-        <span>{{ 'Освободить с' if type_ == 'order' else 'Период с' }}</span>
+        <span>
+          {% if type_ == 'order' %}Освободить с
+          {% elif type_ == 'statement' %}Действует с
+          {% else %}Период с
+          {% endif %}
+        </span>
         <input type="date" name="valid_from" value="{{ today|iso }}" required>
       </label>
       <label class="field">
@@ -89,13 +94,14 @@
 
   <div class="note small">
     {% if type_ == 'order' %}
-      Распоряжение сразу действует: номер, дата и период попадут в ведомость,
-      а «У» встанет автоматически.
+      Распоряжение сразу действует: дата и период попадут в ведомость,
+      а «У» встанет автоматически. Номер можно не указывать — тогда в ведомости
+      будет только период.
     {% elif type_ == 'certificate' %}
       Справка сразу действует: «У» встанет автоматически на пары в указанный период.
     {% else %}
-      Заявление сразу действует: «У» встанет автоматически на пары даты
-      заявления. Время и период не нужны, одобрение не требуется.
+      Заявление сразу действует: «У» встанет автоматически на пары указанного
+      периода. Время необязательно, одобрение не требуется.
     {% endif %}
   </div>
 

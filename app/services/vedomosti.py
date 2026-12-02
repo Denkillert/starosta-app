@@ -158,9 +158,6 @@ def _document_period(document: Document) -> str:
 
 
 def _overlaps(document: Document, first: date, last: date) -> bool:
-    if document.type == DocType.STATEMENT:
-        day = document.issued_at
-        return bool(day and first <= day <= last)
     start = document.valid_from or document.issued_at
     end = document.valid_to or document.valid_from or document.issued_at
     if start is None:
@@ -175,11 +172,7 @@ def _document_lines(document: Document) -> list[DocumentLine]:
     if not students:
         return []
 
-    if document.type == DocType.STATEMENT:
-        period = format_date_short(document.issued_at)
-    else:
-        period = _document_period(document)
-
+    period = _document_period(document)
     number = document.number if document.type == DocType.ORDER else None
     return [
         DocumentLine(

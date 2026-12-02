@@ -55,14 +55,19 @@
 
   // --- скачивание файлов --------------------------------------------------
   // Внутри Telegram WebView файлы не сохраняются: ссылку нужно отдать
-  // системному браузеру через WebApp.openLink.
+  // системному браузеру через WebApp.openLink. На Telegram Web (ноутбук)
+  // iframe не умеет скачивать файлы, поэтому openLink нужен и там — раньше
+  // для platform === "web" ссылка открывалась прямо в iframe и «не качалась».
   document.querySelectorAll("a[data-external]").forEach(function (link) {
     link.addEventListener("click", function (event) {
       var telegram = window.Telegram && window.Telegram.WebApp;
       if (!telegram || typeof telegram.openLink !== "function") return;
-      if (telegram.platform === "web") return;
       event.preventDefault();
-      telegram.openLink(link.href);
+      try {
+        telegram.openLink(link.href, { try_instant_view: false });
+      } catch (error) {
+        window.open(link.href, "_blank", "noopener");
+      }
     });
   });
 

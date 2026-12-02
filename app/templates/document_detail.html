@@ -19,15 +19,12 @@
     <div><dt>Тип</dt><dd>{{ document.type|doc_label }}</dd></div>
     <div><dt>Статус</dt><dd>{{ document.status|doc_status_label }}</dd></div>
     {% if document.number %}<div><dt>Номер</dt><dd>№ {{ document.number }}</dd></div>{% endif %}
-    {% if document.type != 'statement' %}
+    {% if document.type == 'statement' %}
+      <div><dt>Дата заявления</dt><dd>{{ document.issued_at|date_short }}</dd></div>
+    {% else %}
       <div><dt>Дата выдачи</dt><dd>{{ document.issued_at|date_short }}</dd></div>
     {% endif %}
-    {% if document.type == 'statement' %}
-      <div>
-        <dt>Дата заявления</dt>
-        <dd>{{ document.issued_at|date_short }}</dd>
-      </div>
-    {% elif document.valid_from or document.valid_to %}
+    {% if document.valid_from or document.valid_to %}
       <div>
         <dt>Период</dt>
         <dd>
@@ -56,6 +53,11 @@
       <div><dt>Уважительных</dt><dd>{{ excused_count }} пар отмечено автоматически</dd></div>
     {% endif %}
   </dl>
+  {% if ctx.is_staff %}
+    <div class="form-actions">
+      <a class="btn btn-sm" href="{{ url_with('/documents/' ~ document.id ~ '/edit', group=ctx.group.id) }}">Изменить даты, номер и время</a>
+    </div>
+  {% endif %}
 </section>
 
 {% if document.body %}

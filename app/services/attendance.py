@@ -16,6 +16,7 @@ from ..constants import (
 )
 from ..models import (
     Attendance,
+    Document,
     GroupSubjectSetting,
     GroupTeacherSetting,
     Lesson,
@@ -457,7 +458,9 @@ def day_overview(
             continue
         if lesson_is_excluded(occurrence.lesson, rules):
             continue
-        if terms is not None and occurrence.lesson.term != terms:
+        if terms is not None and occurrence.lesson.term != terms and (
+            occurrence.status != OccurrenceStatus.MOVED
+        ):
             continue
         view = OccurrenceView(occurrence=occurrence)
         applicable = [
@@ -778,7 +781,7 @@ def summary(
             LessonOccurrence.group_id == group_id,
             LessonOccurrence.date >= date_from,
             LessonOccurrence.date <= date_to,
-            LessonOccurrence.status == OccurrenceStatus.SCHEDULED,
+            LessonOccurrence.status != OccurrenceStatus.CANCELLED,
             *filters,
         )
         .group_by(Lesson.subgroup)
@@ -802,7 +805,7 @@ def summary(
             LessonOccurrence.group_id == group_id,
             LessonOccurrence.date >= date_from,
             LessonOccurrence.date <= date_to,
-            LessonOccurrence.status == OccurrenceStatus.SCHEDULED,
+            LessonOccurrence.status != OccurrenceStatus.CANCELLED,
             Attendance.member_id.in_(list(stats.keys())),
             *filters,
         )
@@ -904,7 +907,7 @@ def subject_summary(
             LessonOccurrence.group_id == group_id,
             LessonOccurrence.date >= date_from,
             LessonOccurrence.date <= date_to,
-            LessonOccurrence.status == OccurrenceStatus.SCHEDULED,
+            LessonOccurrence.status != OccurrenceStatus.CANCELLED,
             *filters,
         )
         .group_by(Lesson.subject_id, Subject.name, Lesson.subgroup)
@@ -932,7 +935,7 @@ def subject_summary(
             LessonOccurrence.group_id == group_id,
             LessonOccurrence.date >= date_from,
             LessonOccurrence.date <= date_to,
-            LessonOccurrence.status == OccurrenceStatus.SCHEDULED,
+            LessonOccurrence.status != OccurrenceStatus.CANCELLED,
             *filters,
             *([Attendance.member_id == personal.id] if personal is not None else []),
         )
@@ -1035,7 +1038,7 @@ def apply_document(db: Session, doc) -> int:
         LessonOccurrence.group_id == doc.group_id,
         LessonOccurrence.date >= start_day,
         LessonOccurrence.date <= end_day,
-        LessonOccurrence.status == OccurrenceStatus.SCHEDULED,
+        LessonOccurrence.status != OccurrenceStatus.CANCELLED,
     )
     if doc.lesson_ids:
         stmt = stmt.where(LessonOccurrence.lesson_id.in_(doc.lesson_ids))
@@ -1048,8 +1051,8 @@ def apply_document(db: Session, doc) -> int:
         # Окно времени одно и то же в каждом дне периода: пара освобождается,
         # только если пересекается с ним.
         if (
-            occurrence.lesson.start_time < window_end
-            and occurrence.lesson.end_time > window_start
+            occurrence.start_time < window_end
+            and occurrence.end_time > window_start
         ):
             occurrences.append(occurrence)
 
@@ -1144,6 +1147,24 @@ def revert_document(db: Session, doc) -> int:
     doc.meta = {**(doc.meta or {}), "excused_lessons": 0}
     return changed
 
+
+def reapply_documents(db: Session, group_id: int) -> None:
+    """Пересчитать «У» по всем действующим документам группы.
+
+    Документ действует на даты, поэтому после переноса пары отметки нужно
+    снять и поставить заново — иначе «У» останется на старом дне.
+    """
+    documents = db.scalars(
+        select(Document).where(
+            Document.group_id == group_id,
+            Document.status.in_((DocStatus.ACTIVE, DocStatus.APPROVED)),
+        )
+    ).all()
+    for document in documents:
+        revert_document(db, document)
+        apply_document(db, document)
+
+
 def available_months(db: Session, group_id: int) -> list[tuple[int, int]]:
     """Месяцы, за которые в группе есть пары.
 
@@ -1175,7 +1196,7 @@ def month_matrix(
     occurrences = [
         occurrence
         for occurrence in list_range(db, group_id, first, last)
-        if occurrence.status == OccurrenceStatus.SCHEDULED
+        if occurrence.status != OccurrenceStatus.CANCELLED
         and not lesson_is_excluded(occurrence.lesson, rules)
     ]
 

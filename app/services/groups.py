@@ -67,12 +67,17 @@ def ensure_user(
         )
         db.add(user)
         db.flush()
+        user._is_new = True  # type: ignore[attr-defined]
         return user
 
+    changed = False
     if full_name and user.full_name != full_name:
         user.full_name = full_name.strip()
+        changed = True
     if username and user.username != username:
         user.username = username
+        changed = True
+    user._is_dirty = changed  # type: ignore[attr-defined]
     return user
 
 

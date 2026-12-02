@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+
+{% block title %}Изменить: {{ document.title }}{% endblock %}
+
+{% block content %}
+<section class="page-head">
+  <div>
+    <a class="link small" href="{{ url_with('/documents/' ~ document.id, group=ctx.group.id) }}">← К документу</a>
+    <h1>Изменить документ</h1>
+    <p class="muted">
+      {{ document.type|doc_label }}
+      {% if document.number %}· № {{ document.number }}{% endif %}
+    </p>
+  </div>
+</section>
+
+<form method="post" action="/actions/documents/{{ document.id }}/edit" class="card stack">
+  <input type="hidden" name="group" value="{{ ctx.group.id }}">
+
+  <div class="form-row">
+    {% if document.type == 'order' %}
+      <label class="field">
+        <span>Номер распоряжения <span class="muted small">(необязательно)</span></span>
+        <input name="number" maxlength="64" value="{{ document.number or '' }}" placeholder="Например, 185" autocomplete="off">
+      </label>
+    {% endif %}
+    <label class="field">
+      <span>{{ 'Дата заявления' if document.type == 'statement' else 'Дата документа' }}</span>
+      <input type="date" name="issued_at" value="{{ document.issued_at|iso }}" required>
+    </label>
+  </div>
+
+  <div class="form-row">
+    <label class="field">
+      <span>
+        {% if document.type == 'order' %}Освободить с
+        {% elif document.type == 'statement' %}Действует с
+        {% else %}Период с
+        {% endif %}
+      </span>
+      <input type="date" name="valid_from" value="{{ document.valid_from|iso }}" required>
+    </label>
+    <label class="field">
+      <span>по</span>
+      <input type="date" name="valid_to" value="{{ document.valid_to|iso }}" required>
+    </label>
+  </div>
+
+  <div class="form-row">
+    <label class="field">
+      <span>Время с <span class="muted small">(необязательно)</span></span>
+      <input type="time" name="valid_from_time" value="{{ document.valid_from_time|hm if document.valid_from_time else '' }}" aria-label="Время начала">
+    </label>
+    <label class="field">
+      <span>Время по <span class="muted small">(необязательно)</span></span>
+      <input type="time" name="valid_to_time" value="{{ document.valid_to_time|hm if document.valid_to_time else '' }}" aria-label="Время окончания">
+    </label>
+  </div>
+  <p class="muted small">
+    Время действует в каждом дне периода. Если время не заполнено, документ
+    действует весь день. «У» ставится только на пары, которые пересекаются
+    с этим временем.
+  </p>
+
+  <p class="muted small">
+    Изменение периода или времени пересчитает автоматические «У»:
+    старые отметки снимутся, новые встанут по новым датам.
+  </p>
+
+  <div class="form-actions">
+    <a class="btn btn-ghost" href="{{ url_with('/documents/' ~ document.id, group=ctx.group.id) }}">Отмена</a>
+    <button class="btn btn-primary" type="submit">Сохранить</button>
+  </div>
+</form>
+{% endblock %}

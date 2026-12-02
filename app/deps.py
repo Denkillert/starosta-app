@@ -102,8 +102,10 @@ def get_current_user(request: Request, db: DbSession) -> User:
         full_name=full_name or settings.dev_user_name,
         username=username,
     )
-    db.commit()
-    db.refresh(user)
+    # Запись нужна только при первом входе или смене имени/username.
+    # Иначе каждый запрос открывал бы транзакцию записи SQLite впустую.
+    if getattr(user, "_is_new", False) or getattr(user, "_is_dirty", False):
+        db.commit()
     return user
 
 

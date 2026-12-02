@@ -7,6 +7,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.middleware.gzip import GZipMiddleware
 
 from .config import BASE_DIR, settings
 from .db import init_db
@@ -55,6 +56,9 @@ app = FastAPI(
     lifespan=lifespan,
 )
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+# Сжатие заметно ускоряет большие страницы (журнал, отчёты) через медленный
+# туннель. .docx уже сжат (ZIP), для него middleware ничего не меняет.
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 app.include_router(web.router)
 app.include_router(api.router)
 

@@ -45,7 +45,7 @@
 
 <div class="week">
   {% for day in days %}
-    {% if day.lessons or day.date.weekday() < 5 %}
+    {% if day.lessons or day.moved_out or day.date.weekday() < 5 %}
       <section class="day {{ 'is-today' if day.date == today }}">
         <header class="day-head">
           <span class="day-name">{{ day.date|date_ru(with_weekday=True) }}</span>
@@ -55,7 +55,7 @@
           {% for occurrence in day.lessons %}
             {% set lesson = occurrence.lesson %}
             <article class="lesson">
-              <div class="lesson-time">{{ lesson.start_time|hm }}<span>{{ lesson.end_time|hm }}</span></div>
+              <div class="lesson-time">{{ occurrence.start_time|hm }}<span>{{ occurrence.end_time|hm }}</span></div>
               <div class="lesson-main">
                 <div class="lesson-subject">{{ lesson.subject.name }}</div>
                 <div class="lesson-meta">
@@ -64,6 +64,11 @@
                   {% if lesson.subgroup %} · {{ lesson.subgroup }}{% endif %}
                   {% if lesson.teacher %} · {{ lesson.teacher }}{% endif %}
                 </div>
+                {% if occurrence.status == 'moved' and occurrence.moved_from_date %}
+                  <div class="lesson-moved small">
+                    ↪ перенесена с {{ occurrence.moved_from_date|date_short }}
+                  </div>
+                {% endif %}
                 {% if occurrence.note %}
                   <div class="lesson-note">{{ occurrence.note }}</div>
                 {% endif %}
@@ -77,6 +82,31 @@
                       <button class="btn btn-sm" type="submit">Сохранить</button>
                     </form>
                   </details>
+                  <details class="lesson-note-edit">
+                    <summary class="link small">Перенести</summary>
+                    <form method="post" action="/actions/occurrences/{{ occurrence.id }}/move" class="note-form move-form">
+                      <input type="hidden" name="group" value="{{ ctx.group.id }}">
+                      <input type="hidden" name="next" value="{{ url_with('/schedule', group=ctx.group.id, date=day.date|iso, term=term) }}">
+                      <label>Дата
+                        <input type="date" name="date" value="{{ occurrence.date|iso }}" required>
+                      </label>
+                      <label>С
+                        <input type="time" name="start_time" value="{{ occurrence.start_time|hm }}" required>
+                      </label>
+                      <label>До
+                        <input type="time" name="end_time" value="{{ occurrence.end_time|hm }}" required>
+                      </label>
+                      <button class="btn btn-sm" type="submit">Перенести пару</button>
+                    </form>
+                    {% if occurrence.status == 'moved' and occurrence.moved_from_date %}
+                      <form method="post" action="/actions/occurrences/{{ occurrence.id }}/restore" class="note-form"
+                            data-confirm="Вернуть пару на {{ occurrence.moved_from_date|date_short }}?">
+                        <input type="hidden" name="group" value="{{ ctx.group.id }}">
+                        <input type="hidden" name="next" value="{{ url_with('/schedule', group=ctx.group.id, date=day.date|iso, term=term) }}">
+                        <button class="btn btn-ghost btn-sm" type="submit">Вернуть на {{ occurrence.moved_from_date|date_short }}</button>
+                      </form>
+                    {% endif %}
+                  </details>
                 {% endif %}
               </div>
               <div class="lesson-side">
@@ -88,6 +118,13 @@
           {% endfor %}
         {% else %}
           <div class="empty small">Пар нет</div>
+        {% endif %}
+        {% if day.moved_out %}
+          <div class="moved-out small">
+            {% for occurrence in day.moved_out %}
+              <div>↪ Перенесена на {{ occurrence.date|date_short }}, {{ occurrence.start_time|hm }}: {{ occurrence.lesson.subject.name }}</div>
+            {% endfor %}
+          </div>
         {% endif %}
       </section>
     {% endif %}

@@ -5,6 +5,7 @@ from dataclasses import dataclass, replace
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
+from ..constants import OccurrenceStatus
 from ..models import (
     Attendance,
     Group,
@@ -276,9 +277,18 @@ def _apply_schedule(
             existing_occurrences[(occurrence.lesson_id, occurrence.date)] = occurrence
 
     desired: set[tuple[int, object]] = set()
+    # Даты, с которых пары перенесли вручную: на исходной дате их не
+    # воскрешаем, иначе синхронизация отменяла бы перенос.
+    moved_out = {
+        (occurrence.lesson_id, occurrence.moved_from_date)
+        for occurrence in existing_occurrences.values()
+        if occurrence.moved_from_date is not None
+    }
     for item in lessons:
         lesson = lesson_by_key[item.source_key]
         for day in item.dates:
+            if (lesson.id, day) in moved_out:
+                continue
             desired.add((lesson.id, day))
             if (lesson.id, day) not in existing_occurrences:
                 db.add(
@@ -294,7 +304,9 @@ def _apply_schedule(
     removed = [
         (key, occurrence)
         for key, occurrence in existing_occurrences.items()
-        if key not in desired and occurrence.status != "cancelled"
+        if key not in desired
+        and occurrence.status
+        not in (OccurrenceStatus.CANCELLED, OccurrenceStatus.MOVED)
     ]
     if removed:
         removed_ids = [occ.id for _, occ in removed]

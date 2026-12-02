@@ -142,7 +142,7 @@ def _day_text(group_id: int, day, title: str) -> str:
         occurrences = [
             o
             for o in schedule_service.list_day(db, group_id, day)
-            if o.lesson.term == term
+            if (o.lesson.term == term or o.status == OccurrenceStatus.MOVED)
             and o.status != OccurrenceStatus.CANCELLED
         ]
         if not occurrences:
@@ -160,7 +160,7 @@ def _day_text(group_id: int, day, title: str) -> str:
             kind = html.escape(lesson.kind) if lesson.kind else ""
             subgroup = f" · {html.escape(lesson.subgroup)}" if lesson.subgroup else ""
             lines.append(
-                f"<b>{lesson.start_time:%H:%M}–{lesson.end_time:%H:%M}</b> "
+                f"<b>{occurrence.start_time:%H:%M}–{occurrence.end_time:%H:%M}</b> "
                 f"{subject}\n     {kind + ' · ' if kind else ''}ауд. {room}{subgroup}"
             )
         return "\n".join(lines)
@@ -186,7 +186,7 @@ def _week_text(group_id: int) -> str:
             occurrences = [
                 o
                 for o in schedule_service.list_day(db, group_id, day)
-                if o.lesson.term == term
+                if (o.lesson.term == term or o.status == OccurrenceStatus.MOVED)
                 and o.status != OccurrenceStatus.CANCELLED
             ]
             if not occurrences:
@@ -196,7 +196,7 @@ def _week_text(group_id: int) -> str:
             for occurrence in occurrences:
                 lesson = occurrence.lesson
                 lines.append(
-                    f"• {lesson.start_time:%H:%M} {html.escape(lesson.subject.name)}"
+                    f"• {occurrence.start_time:%H:%M} {html.escape(lesson.subject.name)}"
                     + (f" · {html.escape(lesson.room)}" if lesson.room else "")
                 )
             lines.append("")
@@ -212,7 +212,7 @@ def _journal_text(group_id: int, day) -> str:
         occurrences = [
             o
             for o in schedule_service.list_day(db, group_id, day)
-            if o.lesson.term == term
+            if (o.lesson.term == term or o.status == OccurrenceStatus.MOVED)
             and o.status != OccurrenceStatus.CANCELLED
         ]
         if not occurrences:
@@ -235,7 +235,7 @@ def _journal_text(group_id: int, day) -> str:
             excused = data.get(AttendanceStatus.EXCUSED, 0)
             present = max(0, total_members - absent - excused)
             lines.append(
-                f"<b>{occurrence.lesson.start_time:%H:%M}</b> "
+                f"<b>{occurrence.start_time:%H:%M}</b> "
                 f"{html.escape(occurrence.lesson.subject.name)}\n"
                 f"     был {present} · нет {absent} · уваж. {excused}"
             )

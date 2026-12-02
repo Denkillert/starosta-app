@@ -1752,6 +1752,31 @@ body.has-att-commit {
   margin-top: 6px;
 }
 
+.lesson-moved,
+.att-moved {
+  margin-top: 4px;
+  color: var(--info);
+  font-size: 0.8rem;
+}
+
+.moved-out {
+  margin: 0 0 10px;
+  padding: 8px 11px;
+  background: var(--info-soft);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+}
+
+.move-form {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+@media (max-width: 560px) {
+  .move-form {
+    grid-template-columns: 1fr;
+  }
+}
+
 .note-form {
   margin-top: 6px;
   display: grid;

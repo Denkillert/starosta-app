@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-from datetime import date, time
+from datetime import date, time, timedelta
 from io import BytesIO
 from types import SimpleNamespace
 
-import pytest
 from docx import Document as DocxDocument
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml.ns import qn
@@ -15,7 +14,7 @@ from app.models import Attendance, Group, LessonOccurrence, Membership, User
 from app.services import attendance as attendance_service
 from app.services import documents as documents_service
 from app.services import vedomosti
-from app.utils import course_for_code
+from app.utils import course_for_code, short_name
 
 
 def _first_occurrence(db, group_id: int) -> LessonOccurrence:
@@ -38,22 +37,67 @@ def _first_retakeable(db, group_id: int) -> LessonOccurrence:
     )
 
 
-def test_order_requires_number_and_excuses_with_time_window(db, seeded):
+def test_order_without_number_and_excuses_with_time_window(db, seeded):
     occurrence = _first_occurrence(db, seeded["group_id"])
     member = db.get(Membership, seeded["members"][0])
     group = db.get(Group, seeded["group_id"])
     user = db.get(User, seeded["user_id"])
 
-    with pytest.raises(documents_service.DocumentError):
-        documents_service.create_document(
-            db,
-            group=group,
-            author=user,
-            type_=DocType.ORDER,
-            student_id=member.id,
-            valid_from=occurrence.date,
-            valid_to=occurrence.date,
+    document = documents_service.create_document(
+        db,
+        group=group,
+        author=user,
+        type_=DocType.ORDER,
+        student_id=member.id,
+        valid_from=occurrence.date,
+        valid_to=occurrence.date,
+        valid_from_time=occurrence.lesson.start_time,
+        valid_to_time=occurrence.lesson.end_time,
+        status=DocStatus.ACTIVE,
+    )
+    assert document.number is None
+
+    report = vedomosti.propuski_report(
+        db, group, occurrence.date.year, occurrence.date.month
+    )
+    line = next(
+        item
+        for item in report.orders
+        if item.student == short_name(member.full_name)
+    )
+    assert line.number is None
+    assert line.period
+
+    rendered = DocxDocument(BytesIO(vedomosti.render_propuski(report)))
+    docs_table = rendered.tables[1]
+    order_cells = [
+        docs_table.cell(row, 5).text for row in range(1, len(docs_table.rows))
+    ]
+    assert any(line.period in cell for cell in order_cells)
+    assert all("None" not in cell for cell in order_cells)
+
+    row = db.scalar(
+        select(Attendance).where(
+            Attendance.occurrence_id == occurrence.id,
+            Attendance.member_id == member.id,
         )
+    )
+    assert row is not None
+    assert row.status == AttendanceStatus.EXCUSED
+    assert row.document_id == document.id
+
+    documents_service.set_status(
+        db, document=document, status=DocStatus.REVOKED, actor=user
+    )
+    db.refresh(row)
+    assert row.status == AttendanceStatus.ABSENT
+
+
+def test_update_order_number_and_period_reapplies_excuses(db, seeded):
+    occurrence = _first_occurrence(db, seeded["group_id"])
+    member = db.get(Membership, seeded["members"][0])
+    group = db.get(Group, seeded["group_id"])
+    user = db.get(User, seeded["user_id"])
 
     document = documents_service.create_document(
         db,
@@ -74,15 +118,30 @@ def test_order_requires_number_and_excuses_with_time_window(db, seeded):
             Attendance.member_id == member.id,
         )
     )
-    assert row is not None
-    assert row.status == AttendanceStatus.EXCUSED
-    assert row.document_id == document.id
+    assert row is not None and row.status == AttendanceStatus.EXCUSED
 
-    documents_service.set_status(
-        db, document=document, status=DocStatus.REVOKED, actor=user
+    previous_day = occurrence.date - timedelta(days=1)
+    documents_service.update_document(
+        db,
+        document=document,
+        actor=user,
+        number="186",
+        valid_from=previous_day,
+        valid_to=previous_day,
     )
     db.refresh(row)
+    assert document.number == "186"
     assert row.status == AttendanceStatus.ABSENT
+
+    documents_service.update_document(
+        db,
+        document=document,
+        actor=user,
+        valid_from=occurrence.date,
+        valid_to=occurrence.date,
+    )
+    db.refresh(row)
+    assert row.status == AttendanceStatus.EXCUSED
 
 
 def test_month_matrix_and_printable_forms(db, seeded):
@@ -277,6 +336,36 @@ def test_order_time_window_applies_to_every_day(db, seeded):
                     f"{day} {occurrence.lesson.start_time:%H:%M}: "
                     "пара после 11:55 должна быть «У»"
                 )
+
+
+def test_statement_period_is_shown_in_every_overlapping_month(db, seeded):
+    group = db.get(Group, seeded["group_id"])
+    user = db.get(User, seeded["user_id"])
+    member = db.get(Membership, seeded["members"][0])
+
+    documents_service.create_document(
+        db,
+        group=group,
+        author=user,
+        type_=DocType.STATEMENT,
+        student_id=member.id,
+        issued_at=date(2026, 9, 28),
+        valid_from=date(2026, 9, 28),
+        valid_to=date(2026, 10, 2),
+        reason="Семейные обстоятельства",
+    )
+
+    september = vedomosti.propuski_report(db, group, 2026, 9)
+    october = vedomosti.propuski_report(db, group, 2026, 10)
+    august = vedomosti.propuski_report(db, group, 2026, 8)
+
+    assert [line.period for line in september.statements] == [
+        "28.09.2026-02.10.2026"
+    ]
+    assert [line.period for line in october.statements] == [
+        "28.09.2026-02.10.2026"
+    ]
+    assert august.statements == []
 
 
 def _grid(table) -> list[int]:

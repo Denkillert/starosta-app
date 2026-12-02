@@ -432,7 +432,7 @@ def test_excluded_subject_is_not_counted(db, seeded):
     assert again.total == before.total
 
 
-def test_statement_is_fact_and_excuses_only_its_date(db, seeded):
+def test_statement_without_period_acts_on_its_date(db, seeded):
     occurrences = [
         occurrence
         for occurrence in _occurrences(db, seeded["group_id"])
@@ -455,6 +455,7 @@ def test_statement_is_fact_and_excuses_only_its_date(db, seeded):
     )
 
     # Заявление — сразу действующий факт, без «на рассмотрении» и одобрения.
+    # Период не указан — значит, действует в день подачи, как раньше.
     assert document.status == DocStatus.ACTIVE
     assert document.valid_from == occurrence.date
     assert document.valid_to == occurrence.date
@@ -473,3 +474,48 @@ def test_statement_is_fact_and_excuses_only_its_date(db, seeded):
         o.id for o in occurrences if o.date > occurrence.date
     }
     assert not ({row.occurrence_id for row in rows} & later)
+
+
+def test_statement_period_excuses_every_day(db, seeded):
+    """Заявление с периодом освобождает все дни периода, а не только первый."""
+    occurrences = [
+        occurrence
+        for occurrence in _occurrences(db, seeded["group_id"])
+        if occurrence.status == OccurrenceStatus.SCHEDULED
+    ]
+    days = sorted({occurrence.date for occurrence in occurrences})
+    first, last = days[0], days[2]
+    member = db.get(Membership, seeded["members"][0])
+    user = db.get(User, seeded["user_id"])
+    group = db.get(Group, seeded["group_id"])
+
+    document = documents_service.create_document(
+        db,
+        group=group,
+        author=user,
+        type_=DocType.STATEMENT,
+        title="Заявление",
+        student_id=member.id,
+        issued_at=first,
+        valid_from=first,
+        valid_to=last,
+        reason="Семейные обстоятельства",
+    )
+
+    assert document.status == DocStatus.ACTIVE
+    assert (document.valid_from, document.valid_to) == (first, last)
+
+    expected = {o.id for o in occurrences if first <= o.date <= last}
+    assert len({o.date for o in occurrences if first <= o.date <= last}) == 3
+    rows = db.scalars(
+        select(Attendance).where(Attendance.document_id == document.id)
+    ).all()
+    assert {row.occurrence_id for row in rows} == expected
+    assert {row.status for row in rows} == {AttendanceStatus.EXCUSED}
+    assert (document.meta or {}).get("excused_lessons") == len(expected)
+
+    # За пределами периода заявление ничего не освобождает.
+    outside = {
+        o.id for o in occurrences if o.date < first or o.date > last
+    }
+    assert not ({row.occurrence_id for row in rows} & outside)

@@ -135,30 +135,19 @@ def create_document(
         raise DocumentError("Выберите хотя бы одного студента")
 
     issued_date = issued_at or now_local().date()
-    if type_ == DocType.STATEMENT:
-        # У заявления одна дата, без времени и периода: «У» ставится на пары
-        # этого дня. Отдельного одобрения не требуется.
+    if valid_from is None:
+        if type_ != DocType.STATEMENT:
+            raise DocumentError("Укажите дату начала периода освобождения")
+        # Заявление без периода действует в день подачи — как раньше.
         valid_from = issued_date
-        valid_to = issued_date
-        valid_from_time = None
-        valid_to_time = None
-    elif valid_from is None:
-        raise DocumentError("Укажите дату начала периода освобождения")
+    if type_ == DocType.STATEMENT and valid_to is None:
+        valid_to = valid_from
     if valid_from and valid_to and valid_from > valid_to:
         raise DocumentError("Дата начала позже даты окончания")
-    if (
-        valid_from
-        and valid_to
-        and valid_from == valid_to
-        and valid_from_time
-        and valid_to_time
-        and valid_from_time > valid_to_time
-    ):
+    if valid_from_time and valid_to_time and valid_from_time > valid_to_time:
         raise DocumentError("Время начала позже времени окончания")
 
     number_value = (number or "").strip()
-    if type_ == DocType.ORDER and not number_value:
-        raise DocumentError("Укажите номер распоряжения")
 
     final_status = status or DEFAULT_STATUS.get(type_, DocStatus.DRAFT)
     if type_ == DocType.STATEMENT:
@@ -171,10 +160,16 @@ def create_document(
     # в безликое «Справка»).
     final_title = (title or "").strip() or DEFAULT_TITLES.get(type_, "Документ")
 
-    number_value = number_value or next_number(db, group.id, type_)
-    _ensure_unique_number(
-        db, group_id=group.id, type_=type_, number=number_value
-    )
+    # Номер распоряжения необязателен: без него в ведомости останется только
+    # период. Для справок и заявлений номер по-прежнему генерируется сам.
+    if number_value:
+        _ensure_unique_number(
+            db, group_id=group.id, type_=type_, number=number_value
+        )
+    elif type_ != DocType.ORDER:
+        number_value = next_number(db, group.id, type_)
+    else:
+        number_value = None
 
     document = Document(
         group_id=group.id,
@@ -296,14 +291,7 @@ def update_document(
 
     new_from_time = fields.get("valid_from_time", document.valid_from_time)
     new_to_time = fields.get("valid_to_time", document.valid_to_time)
-    if (
-        new_valid_from
-        and new_valid_to
-        and new_valid_from == new_valid_to
-        and new_from_time
-        and new_to_time
-        and new_from_time > new_to_time
-    ):
+    if new_from_time and new_to_time and new_from_time > new_to_time:
         raise DocumentError("Время начала позже времени окончания")
 
     new_status = fields.get("status", document.status)

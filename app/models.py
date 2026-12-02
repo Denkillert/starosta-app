@@ -253,12 +253,30 @@ class LessonOccurrence(Base, TimestampMixin):
         String(16), default=OccurrenceStatus.SCHEDULED, nullable=False
     )
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
-    moved_to_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    # Перенос: дата проведения меняется, а исходная дата остаётся здесь,
+    # чтобы показать «перенесена с …» и вернуть пару одним нажатием.
+    moved_from_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    # Время на конкретную дату, если оно отличается от шаблона пары.
+    start_time_override: Mapped[time | None] = mapped_column(Time, nullable=True)
+    end_time_override: Mapped[time | None] = mapped_column(Time, nullable=True)
 
     lesson: Mapped[Lesson] = relationship(back_populates="occurrences")
     attendance: Mapped[list[Attendance]] = relationship(
         back_populates="occurrence", cascade="all, delete-orphan"
     )
+
+    @property
+    def start_time(self) -> time:
+        """Время начала с учётом переноса на другое время."""
+        return self.start_time_override or self.lesson.start_time
+
+    @property
+    def end_time(self) -> time:
+        return self.end_time_override or self.lesson.end_time
+
+    @property
+    def is_moved(self) -> bool:
+        return self.status == OccurrenceStatus.MOVED
 
 
 class Document(Base, TimestampMixin):
