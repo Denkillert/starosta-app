@@ -12,7 +12,6 @@ from starlette.concurrency import run_in_threadpool
 from ..config import settings
 from ..constants import (
     AttendanceStatus,
-    DocStatus,
     DocType,
     OccurrenceStatus,
     Role,
@@ -397,9 +396,6 @@ def documents_page(request: Request, db: DbSession, user: CurrentUser):
     type_ = request.query_params.get("type")
     if type_ not in DocType.ALL:
         type_ = None
-    status = request.query_params.get("status")
-    if status not in DocStatus.ALL:
-        status = None
 
     today = today_local()
     month_param = (request.query_params.get("month") or "").strip()
@@ -419,7 +415,6 @@ def documents_page(request: Request, db: DbSession, user: CurrentUser):
         db,
         ctx.group.id,
         type_=type_,
-        status=status,
         date_from=date_from,
         date_to=date_to,
     )
@@ -449,7 +444,6 @@ def documents_page(request: Request, db: DbSession, user: CurrentUser):
         items=items,
         counts=counts,
         selected_type=type_,
-        selected_status=status,
         month_value=_month_value(year, month),
         month_query="all" if show_all_months else _month_value(year, month),
         month_label=f"{vedomosti_service.RU_MONTHS_NOM[month - 1]} {year}",
@@ -480,7 +474,6 @@ def document_new(request: Request, db: DbSession, user: CurrentUser):
         type_=type_,
         students=students,
         today=today_local(),
-        default_status=documents_service.DEFAULT_STATUS.get(type_, DocStatus.DRAFT),
     )
 
 
@@ -499,10 +492,6 @@ def document_detail(doc_id: int, request: Request, db: DbSession, user: CurrentU
     if document is None or document.group_id != ctx.group.id:
         raise HTTPException(status_code=404, detail="Документ не найден")
 
-    allowed = [
-        (status, DocStatus.LABELS.get(status, status))
-        for status in sorted(documents_service.ALLOWED_TRANSITIONS.get(document.status, set()))
-    ]
     student = db.get(Membership, document.student_id) if document.student_id else None
     students = list(document.students) or ([student] if student else [])
     excused_count = (document.meta or {}).get("excused_lessons")
@@ -514,7 +503,6 @@ def document_detail(doc_id: int, request: Request, db: DbSession, user: CurrentU
         document=document,
         student=student,
         students=students,
-        allowed=allowed,
         excused_count=excused_count,
     )
 
@@ -1485,47 +1473,6 @@ async def action_edit_document(
     return _redirect(
         f"/documents/{document.id}?group={ctx.group.id}",
         msg="Документ обновлён",
-    )
-
-
-@router.post("/actions/documents/{doc_id}/status")
-async def action_document_status(
-    doc_id: int, request: Request, db: DbSession, user: CurrentUser
-):
-    form = await request.form()
-    document = db.get(Document, doc_id)
-    ctx = build_context(
-        request,
-        db,
-        user,
-        page="documents",
-        group_id=document.group_id if document else _form_group_id(form),
-    )
-    if ctx.group is None:
-        return _redirect("/", err="Сначала создайте группу")
-    if not _ensure_staff(ctx):
-        return _redirect(f"/documents/{doc_id}", err="Недостаточно прав")
-
-    if document is None or document.group_id != ctx.group.id:
-        return _redirect("/documents", err="Документ не найден")
-
-    status = str(form.get("status") or "")
-    try:
-        await run_in_threadpool(
-            documents_service.set_status,
-            db,
-            document=document,
-            status=status,
-            actor=user,
-            comment=str(form.get("comment") or "") or None,
-        )
-    except documents_service.DocumentError as exc:
-        return _redirect(
-            f"/documents/{doc_id}?group={ctx.group.id}", err=str(exc)
-        )
-    return _redirect(
-        f"/documents/{doc_id}?group={ctx.group.id}",
-        msg=f"Статус изменён на «{DocStatus.LABELS.get(status, status)}»",
     )
 
 

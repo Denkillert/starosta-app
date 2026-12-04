@@ -462,7 +462,7 @@ def list_documents(
     group_id: int,
     *,
     type_: str | None = None,
-    status: str | None = None,
+    status: str | None = DocStatus.ACTIVE,
     student_id: int | None = None,
     date_from: date | None = None,
     date_to: date | None = None,
@@ -484,6 +484,7 @@ def counts_by_type(
     db: Session,
     group_id: int,
     *,
+    status: str | None = DocStatus.ACTIVE,
     date_from: date | None = None,
     date_to: date | None = None,
 ) -> dict[str, int]:
@@ -492,6 +493,8 @@ def counts_by_type(
         .where(Document.group_id == group_id)
         .group_by(Document.type)
     )
+    if status:
+        stmt = stmt.where(Document.status == status)
     stmt = _period_filter(stmt, date_from, date_to)
     rows = db.execute(stmt).all()
     result = {type_: 0 for type_ in DocType.ALL}

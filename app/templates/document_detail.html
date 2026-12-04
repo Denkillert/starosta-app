@@ -7,7 +7,6 @@
     <h1>{{ document.title }}</h1>
     <div class="chips">
       <span class="badge type">{{ document.type|doc_label }}</span>
-      <span class="badge {{ document.status|doc_status_class }}">{{ document.status|doc_status_label }}</span>
       {% if document.number %}<span class="badge">№ {{ document.number }}</span>{% endif %}
       {% if document.issued_at %}<span class="badge">{{ document.issued_at|date_short }}</span>{% endif %}
     </div>
@@ -17,7 +16,6 @@
 <section class="card">
   <dl class="detail-list">
     <div><dt>Тип</dt><dd>{{ document.type|doc_label }}</dd></div>
-    <div><dt>Статус</dt><dd>{{ document.status|doc_status_label }}</dd></div>
     {% if document.number %}<div><dt>Номер</dt><dd>№ {{ document.number }}</dd></div>{% endif %}
     {% if document.type == 'statement' %}
       <div><dt>Дата заявления</dt><dd>{{ document.issued_at|date_short }}</dd></div>
@@ -88,19 +86,6 @@
 {% if ctx.is_staff %}
   <section class="card">
     <h2 class="card-title">Действия</h2>
-    {% if allowed %}
-      <div class="action-row">
-        {% for status, label in allowed %}
-          <form method="post" action="/actions/documents/{{ document.id }}/status">
-            <input type="hidden" name="group" value="{{ ctx.group.id }}">
-            <input type="hidden" name="status" value="{{ status }}">
-            <button class="btn btn-sm {{ 'btn-primary' if status in ['approved', 'active'] else ('btn-danger' if status in ['rejected', 'revoked'] else 'btn-ghost') }}" type="submit">{{ label }}</button>
-          </form>
-        {% endfor %}
-      </div>
-    {% else %}
-      <p class="muted small">Для текущего статуса переходов нет.</p>
-    {% endif %}
 
     <details class="danger-zone">
       <summary class="link small danger">Удалить документ</summary>

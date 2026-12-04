@@ -116,6 +116,8 @@ def test_documents_page_and_form(api_client):
     listing = api_client.get("/documents")
     assert listing.status_code == 200, listing.text
     assert "Документы" in listing.text
+    # У документов нет статусов — фильтра по статусу быть не должно.
+    assert 'name="status"' not in listing.text
 
     form = api_client.get("/documents/new", params={"type": "certificate"})
     assert form.status_code == 200, form.text
@@ -227,6 +229,7 @@ def test_document_edit_page_and_action(api_client, seeded):
     assert detail.status_code == 200
     assert "777" in detail.text
     assert "Изменить даты, номер и время" in detail.text
+    assert "Статус" not in detail.text
 
 
 def test_web_attendance_form(api_client, seeded):

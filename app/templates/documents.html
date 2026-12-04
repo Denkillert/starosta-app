@@ -12,11 +12,11 @@
 </section>
 
 <div class="tabs tabs-wrap">
-  <a class="tab {{ 'active' if not selected_type }}" href="{{ url_with('/documents', group=ctx.group.id, status=selected_status, month=month_query) }}">
+  <a class="tab {{ 'active' if not selected_type }}" href="{{ url_with('/documents', group=ctx.group.id, month=month_query) }}">
     Все <span class="tab-count">{{ counts.values()|sum }}</span>
   </a>
   {% for type, label in DocType.LABELS.items() %}
-    <a class="tab {{ 'active' if selected_type == type }}" href="{{ url_with('/documents', group=ctx.group.id, type=type, status=selected_status, month=month_query) }}">
+    <a class="tab {{ 'active' if selected_type == type }}" href="{{ url_with('/documents', group=ctx.group.id, type=type, month=month_query) }}">
       {{ label }} <span class="tab-count">{{ counts[type] }}</span>
     </a>
   {% endfor %}
@@ -31,17 +31,6 @@
       <option value="all" {% if show_all_months %}selected{% endif %}>Все месяцы</option>
       {% for option in month_options %}
         <option value="{{ option.value }}" {% if not show_all_months and option.value == month_value %}selected{% endif %}>{{ option.label }}</option>
-      {% endfor %}
-    </select>
-  </label>
-  <label class="field compact">
-    <span>Статус</span>
-    <select name="status" onchange="this.form.submit()">
-      <option value="">Все статусы</option>
-      {% for status, label in DocStatus.LABELS.items() %}
-        {% if status not in ['pending', 'approved', 'rejected'] %}
-          <option value="{{ status }}" {% if selected_status == status %}selected{% endif %}>{{ label }}</option>
-        {% endif %}
       {% endfor %}
     </select>
   </label>
@@ -60,7 +49,6 @@
     <a class="card doc-card" href="{{ url_with('/documents/' ~ document.id, group=ctx.group.id) }}">
       <div class="doc-top">
         <span class="badge type">{{ document.type|doc_label }}</span>
-        <span class="badge {{ document.status|doc_status_class }}">{{ document.status|doc_status_label }}</span>
       </div>
       <div class="doc-title">{{ document.title }}</div>
       <div class="muted small">
