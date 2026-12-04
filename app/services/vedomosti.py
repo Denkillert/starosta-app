@@ -230,6 +230,10 @@ def propuski_report(db: Session, group: Group, year: int, month: int) -> Propusk
             continue
         if not _overlaps(document, first, last):
             continue
+        # Документ, который не отметил ни одной пары (например, оформлен не на
+        # того студента), в ведомость не попадает — он ничего не объясняет.
+        if int((document.meta or {}).get("excused_lessons") or 0) <= 0:
+            continue
 
         lines = _document_lines(document)
         if document.type == DocType.CERTIFICATE:

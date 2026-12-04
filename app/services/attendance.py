@@ -1128,20 +1128,29 @@ def revert_document(db: Session, doc) -> int:
     ).all()
     changed = 0
     for row in rows:
-        if row.previous_status in (
+        if row.previous_status is None:
+            # Отметку создал сам документ: без него пара снова считается
+            # посещённой. Ставить «Н» нельзя — пропуска не было.
+            db.delete(row)
+        elif row.previous_status in (
             AttendanceStatus.PRESENT,
             AttendanceStatus.LATE,
             AttendanceStatus.NOT_ANSWERED,
         ):
             row.status = AttendanceStatus.PRESENT
+            row.previous_status = None
+            row.document_id = None
+            row.source = "head"
+            # Старый комментарий относился к документу и после отзыва/удаления
+            # вводил бы в заблуждение.
+            row.comment = None
         else:
+            # До документа у студента уже стоял пропуск — возвращаем его.
             row.status = AttendanceStatus.ABSENT
-        row.previous_status = None
-        row.document_id = None
-        row.source = "head"
-        # Старый комментарий относился к документу и после отзыва/удаления
-        # вводил бы в заблуждение.
-        row.comment = None
+            row.previous_status = None
+            row.document_id = None
+            row.source = "head"
+            row.comment = None
         changed += 1
     db.flush()
     doc.meta = {**(doc.meta or {}), "excused_lessons": 0}

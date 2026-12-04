@@ -103,10 +103,53 @@ def test_certificate_auto_excuses_and_revoke(db, seeded):
     assert row.document_id == document.id
     assert (document.meta or {}).get("excused_lessons", 0) >= 1
 
+    row_id = row.id
+    documents_service.set_status(
+        db, document=document, status=DocStatus.REVOKED, actor=user
+    )
+    # Документ сам создал отметку: после отзыва она исчезает, а не
+    # превращается в неуважительный пропуск.
+    assert db.get(Attendance, row_id) is None
+
+
+def test_revoke_keeps_manual_absent(db, seeded):
+    occurrence = _occurrences(db, seeded["group_id"])[0]
+    member = db.get(Membership, seeded["members"][0])
+    user = db.get(User, seeded["user_id"])
+    group = db.get(Group, seeded["group_id"])
+
+    attendance_service.mark(
+        db,
+        occurrence=occurrence,
+        member=member,
+        status=AttendanceStatus.ABSENT,
+        actor=user,
+    )
+    document = documents_service.create_document(
+        db,
+        group=group,
+        author=user,
+        type_=DocType.CERTIFICATE,
+        title="Справка",
+        student_id=member.id,
+        valid_from=occurrence.date,
+        valid_to=occurrence.date,
+        reason="Семейные обстоятельства",
+        status=DocStatus.ACTIVE,
+    )
+    row = db.scalar(
+        select(Attendance).where(
+            Attendance.occurrence_id == occurrence.id,
+            Attendance.member_id == member.id,
+        )
+    )
+    assert row is not None and row.status == AttendanceStatus.EXCUSED
+
     documents_service.set_status(
         db, document=document, status=DocStatus.REVOKED, actor=user
     )
     db.refresh(row)
+    # Пропуск стоял до документа — после отзыва он возвращается.
     assert row.status == AttendanceStatus.ABSENT
     assert row.document_id is None
 

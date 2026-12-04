@@ -86,11 +86,11 @@ def test_order_without_number_and_excuses_with_time_window(db, seeded):
     assert row.status == AttendanceStatus.EXCUSED
     assert row.document_id == document.id
 
+    row_id = row.id
     documents_service.set_status(
         db, document=document, status=DocStatus.REVOKED, actor=user
     )
-    db.refresh(row)
-    assert row.status == AttendanceStatus.ABSENT
+    assert db.get(Attendance, row_id) is None
 
 
 def test_update_order_number_and_period_reapplies_excuses(db, seeded):
@@ -120,18 +120,45 @@ def test_update_order_number_and_period_reapplies_excuses(db, seeded):
     )
     assert row is not None and row.status == AttendanceStatus.EXCUSED
 
-    previous_day = occurrence.date - timedelta(days=1)
+    other = next(
+        item
+        for item in db.scalars(
+            select(LessonOccurrence)
+            .where(
+                LessonOccurrence.group_id == group.id,
+                LessonOccurrence.lesson_id == occurrence.lesson_id,
+                LessonOccurrence.date != occurrence.date,
+            )
+            .order_by(LessonOccurrence.date)
+        ).all()
+    )
     documents_service.update_document(
         db,
         document=document,
         actor=user,
         number="186",
-        valid_from=previous_day,
-        valid_to=previous_day,
+        valid_from=other.date,
+        valid_to=other.date,
     )
-    db.refresh(row)
     assert document.number == "186"
-    assert row.status == AttendanceStatus.ABSENT
+    # Документ сам создал старую отметку: при переносе периода она снимается,
+    # а не превращается в «Н».
+    assert (
+        db.scalar(
+            select(Attendance).where(
+                Attendance.occurrence_id == occurrence.id,
+                Attendance.member_id == member.id,
+            )
+        )
+        is None
+    )
+    new_row = db.scalar(
+        select(Attendance).where(
+            Attendance.occurrence_id == other.id,
+            Attendance.member_id == member.id,
+        )
+    )
+    assert new_row is not None and new_row.status == AttendanceStatus.EXCUSED
 
     documents_service.update_document(
         db,
@@ -140,8 +167,43 @@ def test_update_order_number_and_period_reapplies_excuses(db, seeded):
         valid_from=occurrence.date,
         valid_to=occurrence.date,
     )
-    db.refresh(row)
-    assert row.status == AttendanceStatus.EXCUSED
+    restored = db.scalar(
+        select(Attendance).where(
+            Attendance.occurrence_id == occurrence.id,
+            Attendance.member_id == member.id,
+        )
+    )
+    assert restored is not None and restored.status == AttendanceStatus.EXCUSED
+
+
+def test_document_without_excused_lessons_is_not_in_report(db, seeded):
+    occurrence = _first_occurrence(db, seeded["group_id"])
+    member = db.get(Membership, seeded["members"][0])
+    group = db.get(Group, seeded["group_id"])
+    user = db.get(User, seeded["user_id"])
+
+    # Воскресенье: пар нет, документ не отмечает ни одной пары.
+    empty_day = occurrence.date
+    while empty_day.weekday() != 6:
+        empty_day += timedelta(days=1)
+
+    document = documents_service.create_document(
+        db,
+        group=group,
+        author=user,
+        type_=DocType.ORDER,
+        number="200",
+        student_id=member.id,
+        valid_from=empty_day,
+        valid_to=empty_day,
+        status=DocStatus.ACTIVE,
+    )
+    assert (document.meta or {}).get("excused_lessons") == 0
+
+    report = vedomosti.propuski_report(db, group, empty_day.year, empty_day.month)
+    assert all(
+        line.student != short_name(member.full_name) for line in report.orders
+    )
 
 
 def test_month_matrix_and_printable_forms(db, seeded):
