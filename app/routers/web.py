@@ -401,10 +401,47 @@ def documents_page(request: Request, db: DbSession, user: CurrentUser):
     if status not in DocStatus.ALL:
         status = None
 
+    today = today_local()
+    month_param = (request.query_params.get("month") or "").strip()
+    show_all_months = month_param == "all"
+    if show_all_months:
+        year, month = today.year, today.month
+        date_from = date_to = None
+    else:
+        year, month = _parse_month(month_param or None, today)
+        date_from = date(year, month, 1)
+        if month == 12:
+            date_to = date(year + 1, 1, 1) - timedelta(days=1)
+        else:
+            date_to = date(year, month + 1, 1) - timedelta(days=1)
+
     items = documents_service.list_documents(
-        db, ctx.group.id, type_=type_, status=status
+        db,
+        ctx.group.id,
+        type_=type_,
+        status=status,
+        date_from=date_from,
+        date_to=date_to,
     )
-    counts = documents_service.counts_by_type(db, ctx.group.id)
+    counts = documents_service.counts_by_type(
+        db, ctx.group.id, date_from=date_from, date_to=date_to
+    )
+
+    # Месяцы для выбора: месяцы с парами и месяцы, которые задевают документы.
+    month_keys = {
+        (year, month),
+        (today.year, today.month),
+        *attendance_service.available_months(db, ctx.group.id),
+        *documents_service.months_with_documents(db, ctx.group.id),
+    }
+    month_options = [
+        {
+            "value": _month_value(item_year, item_month),
+            "label": f"{vedomosti_service.RU_MONTHS_NOM[item_month - 1]} {item_year}",
+        }
+        for item_year, item_month in sorted(month_keys, reverse=True)
+    ]
+
     return render(
         request,
         "documents.html",
@@ -413,6 +450,11 @@ def documents_page(request: Request, db: DbSession, user: CurrentUser):
         counts=counts,
         selected_type=type_,
         selected_status=status,
+        month_value=_month_value(year, month),
+        month_query="all" if show_all_months else _month_value(year, month),
+        month_label=f"{vedomosti_service.RU_MONTHS_NOM[month - 1]} {year}",
+        month_options=month_options,
+        show_all_months=show_all_months,
     )
 
 

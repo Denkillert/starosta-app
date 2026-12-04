@@ -448,6 +448,15 @@ def _remove_file(stored_name: str | None) -> None:
         pass
 
 
+def _period_filter(stmt, date_from: date | None, date_to: date | None):
+    """Оставляет документы, чей период пересекается с диапазоном дат."""
+    if date_from is None or date_to is None:
+        return stmt
+    start = func.coalesce(Document.valid_from, Document.issued_at)
+    end = func.coalesce(Document.valid_to, Document.valid_from, Document.issued_at)
+    return stmt.where(start <= date_to, end >= date_from)
+
+
 def list_documents(
     db: Session,
     group_id: int,
@@ -455,6 +464,8 @@ def list_documents(
     type_: str | None = None,
     status: str | None = None,
     student_id: int | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
     limit: int = 200,
 ) -> list[Document]:
     stmt = select(Document).where(Document.group_id == group_id)
@@ -464,17 +475,50 @@ def list_documents(
         stmt = stmt.where(Document.status == status)
     if student_id:
         stmt = stmt.where(Document.student_id == student_id)
+    stmt = _period_filter(stmt, date_from, date_to)
     stmt = stmt.order_by(Document.issued_at.desc(), Document.id.desc()).limit(limit)
     return list(db.scalars(stmt).all())
 
 
-def counts_by_type(db: Session, group_id: int) -> dict[str, int]:
-    rows = db.execute(
+def counts_by_type(
+    db: Session,
+    group_id: int,
+    *,
+    date_from: date | None = None,
+    date_to: date | None = None,
+) -> dict[str, int]:
+    stmt = (
         select(Document.type, func.count(Document.id))
         .where(Document.group_id == group_id)
         .group_by(Document.type)
-    ).all()
+    )
+    stmt = _period_filter(stmt, date_from, date_to)
+    rows = db.execute(stmt).all()
     result = {type_: 0 for type_ in DocType.ALL}
     for type_, count in rows:
         result[type_] = count
     return result
+
+
+def months_with_documents(db: Session, group_id: int) -> set[tuple[int, int]]:
+    """Месяцы, которые задевает хотя бы один документ группы."""
+    rows = db.execute(
+        select(Document.issued_at, Document.valid_from, Document.valid_to).where(
+            Document.group_id == group_id
+        )
+    ).all()
+    months: set[tuple[int, int]] = set()
+    for issued_at, valid_from, valid_to in rows:
+        start = valid_from or issued_at
+        if start is None:
+            continue
+        end = valid_to or start
+        end = max(end, start)
+        year, month = start.year, start.month
+        while (year, month) <= (end.year, end.month):
+            months.add((year, month))
+            if month == 12:
+                year, month = year + 1, 1
+            else:
+                month += 1
+    return months

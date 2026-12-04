@@ -4,7 +4,7 @@
 <section class="page-head">
   <div>
     <h1>Документы</h1>
-    <p class="muted">Распоряжения, заявления и справки</p>
+    <p class="muted">Распоряжения, заявления и справки · {% if show_all_months %}все месяцы{% else %}{{ month_label }}{% endif %}</p>
   </div>
   {% if ctx.is_staff %}
     <a class="btn btn-primary btn-sm" href="{{ url_with('/documents/new', group=ctx.group.id, type=selected_type or 'order') }}">Создать</a>
@@ -12,11 +12,11 @@
 </section>
 
 <div class="tabs tabs-wrap">
-  <a class="tab {{ 'active' if not selected_type }}" href="{{ url_with('/documents', group=ctx.group.id, status=selected_status) }}">
+  <a class="tab {{ 'active' if not selected_type }}" href="{{ url_with('/documents', group=ctx.group.id, status=selected_status, month=month_query) }}">
     Все <span class="tab-count">{{ counts.values()|sum }}</span>
   </a>
   {% for type, label in DocType.LABELS.items() %}
-    <a class="tab {{ 'active' if selected_type == type }}" href="{{ url_with('/documents', group=ctx.group.id, type=type, status=selected_status) }}">
+    <a class="tab {{ 'active' if selected_type == type }}" href="{{ url_with('/documents', group=ctx.group.id, type=type, status=selected_status, month=month_query) }}">
       {{ label }} <span class="tab-count">{{ counts[type] }}</span>
     </a>
   {% endfor %}
@@ -25,6 +25,15 @@
 <form method="get" action="/documents" class="filter-row">
   <input type="hidden" name="group" value="{{ ctx.group.id }}">
   {% if selected_type %}<input type="hidden" name="type" value="{{ selected_type }}">{% endif %}
+  <label class="field compact">
+    <span>Месяц</span>
+    <select name="month" onchange="this.form.submit()">
+      <option value="all" {% if show_all_months %}selected{% endif %}>Все месяцы</option>
+      {% for option in month_options %}
+        <option value="{{ option.value }}" {% if not show_all_months and option.value == month_value %}selected{% endif %}>{{ option.label }}</option>
+      {% endfor %}
+    </select>
+  </label>
   <label class="field compact">
     <span>Статус</span>
     <select name="status" onchange="this.form.submit()">
@@ -75,7 +84,12 @@
     </a>
   {% else %}
     <section class="card empty">
-      Пока нет документов. {% if ctx.is_staff %}Создайте первый — кнопка «Создать» выше.{% endif %}
+      {% if show_all_months %}
+        Пока нет документов. {% if ctx.is_staff %}Создайте первый — кнопка «Создать» выше.{% endif %}
+      {% else %}
+        За {{ month_label }} документов нет.
+        <a href="{{ url_with('/documents', group=ctx.group.id, month='all') }}">Показать все месяцы</a>
+      {% endif %}
     </section>
   {% endfor %}
 </div>

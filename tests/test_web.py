@@ -139,6 +139,51 @@ def test_documents_page_and_form(api_client):
     assert "required" not in number_input.group(0)
 
 
+def test_documents_page_filters_by_month(api_client, seeded, monkeypatch):
+    monkeypatch.setattr(
+        "app.routers.web.today_local", lambda: date(2026, 10, 15)
+    )
+
+    def create(number: str, valid_from: str, valid_to: str) -> None:
+        response = api_client.post(
+            "/actions/documents/create",
+            data={
+                "group": seeded["group_id"],
+                "type": "order",
+                "number": number,
+                "student_ids": seeded["members"][0],
+                "issued_at": valid_from,
+                "valid_from": valid_from,
+                "valid_to": valid_to,
+            },
+            follow_redirects=False,
+        )
+        assert response.status_code == 303
+
+    create("901", "2026-09-10", "2026-09-10")
+    create("902", "2026-10-10", "2026-10-10")
+    # Документ на два месяца виден в каждом из них.
+    create("903", "2026-09-01", "2026-10-31")
+
+    current = api_client.get("/documents")
+    assert current.status_code == 200
+    assert "№ 902" in current.text
+    assert "№ 903" in current.text
+    assert "№ 901" not in current.text
+
+    september = api_client.get("/documents", params={"month": "2026-09"})
+    assert september.status_code == 200
+    assert "№ 901" in september.text
+    assert "№ 903" in september.text
+    assert "№ 902" not in september.text
+
+    everything = api_client.get("/documents", params={"month": "all"})
+    assert everything.status_code == 200
+    assert "№ 901" in everything.text
+    assert "№ 902" in everything.text
+    assert "№ 903" in everything.text
+
+
 def test_document_edit_page_and_action(api_client, seeded):
     first = seeded["first_date"]
     created = api_client.post(
