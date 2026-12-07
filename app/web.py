@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import UTC
 from urllib.parse import urlencode
 
 from fastapi import Request
@@ -23,6 +24,7 @@ from .services.groups import memberships_for_user
 from .utils import (
     RU_WEEKDAYS,
     RU_WEEKDAYS_SHORT,
+    TZ,
     format_date,
     format_date_short,
     format_period,
@@ -65,6 +67,15 @@ def _percent_class(value: int | None) -> str:
     return "bad"
 
 
+def _dt_local(value) -> str:
+    """Дата-время из UTC в часовой пояс приложения (для журнала админки)."""
+    if not value:
+        return ""
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    return value.astimezone(TZ).strftime("%d.%m.%Y %H:%M")
+
+
 templates.env.filters.update(
     {
         "date_ru": format_date,
@@ -83,6 +94,7 @@ templates.env.filters.update(
         "weekday_short": lambda i: RU_WEEKDAYS_SHORT[i] if 0 <= i <= 6 else "",
         "percent_class": _percent_class,
         "iso": lambda d: d.isoformat() if d else "",
+        "dt": _dt_local,
         "short_name": short_name,
         "effective_status": effective_status,
         "status_symbol": lambda v: {

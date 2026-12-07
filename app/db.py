@@ -13,7 +13,9 @@ engine_kwargs: dict = {"pool_pre_ping": True, "future": True}
 if settings.database_url.startswith("sqlite"):
     connect_args = {"check_same_thread": False}
 else:
-    engine_kwargs["pool_recycle"] = 3600
+    # TiDB Cloud обрывает соединения старше 30 минут (рекомендуют 5 минут),
+    # поэтому пересоздаём их заранее, а не после ошибки.
+    engine_kwargs["pool_recycle"] = 300
 
 engine = create_engine(settings.database_url, connect_args=connect_args, **engine_kwargs)
 
@@ -59,7 +61,16 @@ _COMPAT_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
         ("start_time_override", "TIME NULL"),
         ("end_time_override", "TIME NULL"),
     ),
+    "groups": (
+        ("head_invite_code", "VARCHAR(16) NULL"),
+        ("is_archived", "BOOLEAN NOT NULL DEFAULT 0"),
+    ),
 }
+
+
+def _quote(name: str) -> str:
+    """Кавычки под текущую СУБД: ``groups`` — зарезервированное слово MySQL."""
+    return engine.dialect.identifier_preparer.quote(name)
 
 
 def _add_missing_columns() -> None:
@@ -73,8 +84,62 @@ def _add_missing_columns() -> None:
             for name, ddl in columns:
                 if name not in existing:
                     connection.execute(
-                        text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
+                        text(
+                            f"ALTER TABLE {_quote(table)} "
+                            f"ADD COLUMN {_quote(name)} {ddl}"
+                        )
                     )
+
+
+def _create_indexes() -> None:
+    """Индексы, которые нельзя выразить через ADD COLUMN.
+
+    SQLite не умеет ``ADD COLUMN UNIQUE``, поэтому одноразовый код старосты
+    получает частичный уникальный индекс: NULL-значения не конфликтуют.
+    MySQL/TiDB допускают несколько NULL в UNIQUE-индексе, поэтому там тот же
+    индекс создаётся без ``WHERE``.
+    """
+    inspector = inspect(engine)
+    if "groups" not in set(inspector.get_table_names()):
+        return
+    existing = {index["name"] for index in inspector.get_indexes("groups")}
+    if "ux_groups_head_invite_code" in existing:
+        return
+    if settings.database_url.startswith("sqlite"):
+        ddl = (
+            "CREATE UNIQUE INDEX IF NOT EXISTS ux_groups_head_invite_code "
+            f"ON {_quote('groups')}({_quote('head_invite_code')}) "
+            "WHERE head_invite_code IS NOT NULL"
+        )
+    else:
+        ddl = (
+            "CREATE UNIQUE INDEX ux_groups_head_invite_code "
+            f"ON {_quote('groups')} ({_quote('head_invite_code')})"
+        )
+    with engine.begin() as connection:
+        connection.execute(text(ddl))
+
+
+def sync_env_admins() -> None:
+    """Выставляет is_superuser пользователям из ADMIN_TELEGRAM_IDS.
+
+    Панель не может снять такого админа: источник правды — .env. Если человек
+    ещё не открывал бота, флаг выставится при первом входе в ensure_user.
+    """
+    from .models import User
+
+    ids = settings.admin_ids
+    if not ids:
+        return
+    with SessionLocal() as db:
+        users = db.scalars(select(User).where(User.telegram_id.in_(ids))).all()
+        changed = False
+        for user in users:
+            if not user.is_superuser:
+                user.is_superuser = True
+                changed = True
+        if changed:
+            db.commit()
 
 
 def _migrate_document_types() -> None:
@@ -99,8 +164,8 @@ def _migrate_statements_as_facts() -> None:
         connection.execute(
             text(
                 "UPDATE documents SET "
-                "valid_from = COALESCE(valid_from, issued_at, date('now')), "
-                "valid_to = COALESCE(valid_to, valid_from, issued_at, date('now')) "
+                "valid_from = COALESCE(valid_from, issued_at, CURRENT_DATE), "
+                "valid_to = COALESCE(valid_to, valid_from, issued_at, CURRENT_DATE) "
                 "WHERE type = 'statement'"
             )
         )
@@ -143,6 +208,8 @@ def init_db() -> None:
 
     Base.metadata.create_all(engine)
     _add_missing_columns()
+    _create_indexes()
     _migrate_document_types()
     _migrate_statements_as_facts()
     _apply_active_statements()
+    sync_env_admins()

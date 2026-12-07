@@ -31,7 +31,6 @@ from ..security import (
 )
 from ..services import attendance as attendance_service
 from ..services import audit, schedule_sync
-from ..services import demo as demo_service
 from ..services import documents as documents_service
 from ..services import group_db as group_db_service
 from ..services import groups as groups_service
@@ -535,10 +534,10 @@ def document_file(doc_id: int, request: Request, db: DbSession, user: CurrentUse
     document = db.get(Document, doc_id)
     if document is None or document.group_id != ctx.group.id:
         raise HTTPException(status_code=404, detail="Документ не найден")
-    path = documents_service.file_path(document)
-    if path is None:
+    data = documents_service.read_file(db, document)
+    if data is None:
         raise HTTPException(status_code=404, detail="Файл не прикреплён")
-    return FileResponse(path, filename=document.file_name or path.name)
+    return documents_service.file_response(document, data)
 
 
 @router.get("/stats")
@@ -851,16 +850,12 @@ async def auth_telegram(request: Request, db: DbSession):
 # --------------------------------------------------------------------------- #
 @router.post("/actions/groups/create")
 async def action_create_group(request: Request, db: DbSession, user: CurrentUser):
-    form = await request.form()
-    code = str(form.get("code") or "")
-    name = str(form.get("name") or "") or None
-    try:
-        group, _membership = await run_in_threadpool(
-            groups_service.create_group, db, user=user, code=code, name=name
-        )
-    except groups_service.GroupError as exc:
-        return _redirect("/", err=str(exc))
-    return _redirect("/", msg=f"Группа {group.code} создана. Осталось загрузить расписание.")
+    # Самостоятельное создание групп отключено: это делает администратор.
+    # Оставляем понятный 403 вместо 404, чтобы старые закладки не пугали.
+    raise HTTPException(
+        status_code=403,
+        detail="Группы создаёт администратор. Попросите у него код приглашения.",
+    )
 
 
 @router.post("/actions/groups/join")
@@ -880,14 +875,6 @@ async def action_join_group(request: Request, db: DbSession, user: CurrentUser):
         # уходит «лучшим усилием».
         await notify_service.notify_staff_join(db, group, membership, user)
     return _redirect("/", msg=f"Вы присоединились к группе {group.code}")
-
-
-@router.post("/actions/demo")
-def action_demo(request: Request, db: DbSession, user: CurrentUser):
-    if not settings.dev_mode:
-        raise HTTPException(status_code=403, detail="Демо-режим выключен")
-    group = demo_service.seed_demo(db, user=user)
-    return _redirect("/", msg=f"Демо-группа {group.code} готова: расписание, студенты и документы уже внутри.")
 
 
 @router.post("/actions/sync")
@@ -1401,7 +1388,7 @@ async def action_create_document(request: Request, db: DbSession, user: CurrentU
         try:
             data = await upload.read()
             stored = await run_in_threadpool(
-                documents_service.save_bytes, data, upload.filename
+                documents_service.save_bytes, db, data, upload.filename
             )
             await run_in_threadpool(
                 documents_service.attach_file,
@@ -1502,7 +1489,7 @@ async def action_document_file(
         return _redirect(f"/documents/{doc_id}?group={ctx.group.id}", err="Выберите файл")
     try:
         stored = await run_in_threadpool(
-            documents_service.save_bytes, await upload.read(), upload.filename
+            documents_service.save_bytes, db, await upload.read(), upload.filename
         )
         await run_in_threadpool(
             documents_service.attach_file,

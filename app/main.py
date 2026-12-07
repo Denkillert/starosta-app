@@ -11,7 +11,7 @@ from starlette.middleware.gzip import GZipMiddleware
 
 from .config import BASE_DIR, settings
 from .db import init_db
-from .routers import api, web
+from .routers import admin, api, web
 from .services import scheduler, tunnel
 from .web import templates
 
@@ -60,6 +60,7 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 # туннель. .docx уже сжат (ZIP), для него middleware ничего не меняет.
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 app.include_router(web.router)
+app.include_router(admin.router)
 app.include_router(api.router)
 
 

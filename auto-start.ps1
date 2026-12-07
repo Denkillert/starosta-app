@@ -209,12 +209,14 @@ if (-not $tunnelUrl -and $provider -eq 'cloudflare') {
 }
 
 if (-not $tunnelUrl) {
-    Write-Host "  cloudflared не получил адрес." -ForegroundColor Yellow
-    if (Test-Path $errLog) {
-        $tail = Get-Content -LiteralPath $errLog -Raw -Encoding UTF8 -ErrorAction SilentlyContinue
-        if ($tail -match 'certificate|failed to request quick Tunnel') {
-            Write-Host "  Причина: DNS/прокси провайдера. Мобильные операторы подменяют" -ForegroundColor Yellow
-            Write-Host "  *.trycloudflare.com на свой сервер, и TLS-сертификат не сходится." -ForegroundColor Yellow
+    if ($provider -ne 'ssh') {
+        Write-Host "  cloudflared не получил адрес." -ForegroundColor Yellow
+        if (Test-Path $errLog) {
+            $tail = Get-Content -LiteralPath $errLog -Raw -Encoding UTF8 -ErrorAction SilentlyContinue
+            if ($tail -match 'certificate|failed to request quick Tunnel') {
+                Write-Host "  Причина: DNS/прокси провайдера. Мобильные операторы подменяют" -ForegroundColor Yellow
+                Write-Host "  *.trycloudflare.com на свой сервер, и TLS-сертификат не сходится." -ForegroundColor Yellow
+            }
         }
     }
     Stop-Cloudflared
@@ -231,8 +233,14 @@ if (-not $tunnelUrl) {
     Remove-Item $sshLog, $sshErrLog -ErrorAction SilentlyContinue
     # -T: без псевдотерминала, иначе localhost.run рисует QR-код и адрес
     # теряется в ANSI-последовательностях.
-    $sshArguments = @(
-        '-T',
+    # SSH-ключ делает имя поддомена постоянным: localhost.run запоминает
+    # ключ и при обрыве/перезапуске выдаёт тот же адрес, а не новый.
+    $sshKey = Join-Path $env:USERPROFILE '.ssh\id_ed25519'
+    $sshArguments = @('-T')
+    if (Test-Path $sshKey) {
+        $sshArguments += @('-i', $sshKey, '-o', 'IdentitiesOnly=yes')
+    }
+    $sshArguments += @(
         '-o', 'StrictHostKeyChecking=accept-new',
         '-o', "UserKnownHostsFile=$knownHosts",
         '-o', 'ServerAliveInterval=15',
@@ -240,9 +248,13 @@ if (-not $tunnelUrl) {
         '-o', 'TCPKeepAlive=yes',
         '-o', 'ConnectTimeout=15',
         '-o', 'ExitOnForwardFailure=yes',
-        '-R', "80:127.0.0.1:$port",
-        'nokey@localhost.run'
+        '-R', "80:127.0.0.1:$port"
     )
+    if (Test-Path $sshKey) {
+        $sshArguments += 'localhost.run'
+    } else {
+        $sshArguments += 'nokey@localhost.run'
+    }
     Start-Process -FilePath $sshExe -ArgumentList $sshArguments `
         -RedirectStandardOutput $sshLog -RedirectStandardError $sshErrLog `
         -WindowStyle Hidden -WorkingDirectory $root

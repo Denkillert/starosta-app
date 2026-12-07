@@ -14,4 +14,8 @@ if not exist "tools\cloudflared.exe" (
     exit /b 1
 )
 
+rem The provider hijacks *.trycloudflare.com DNS, so the phone cannot
+rem open a Cloudflare quick tunnel. Force the SSH tunnel instead.
+set "TUNNEL_PROVIDER=ssh"
+
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0auto-start.ps1"

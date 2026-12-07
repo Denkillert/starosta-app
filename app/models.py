@@ -12,12 +12,14 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     String,
     Table,
     Text,
     Time,
     UniqueConstraint,
 )
+from sqlalchemy.dialects.mysql import LONGBLOB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .constants import (
@@ -65,7 +67,11 @@ class Group(Base, TimestampMixin):
     name: Mapped[str] = mapped_column(String(160), nullable=False, default="")
     university: Mapped[str] = mapped_column(String(160), default="ПолесГУ", nullable=False)
     invite_code: Mapped[str] = mapped_column(String(16), unique=True, nullable=False)
+    # Одноразовая ссылка для назначения старосты. Сгорает после первого входа.
+    head_invite_code: Mapped[str | None] = mapped_column(String(16), nullable=True)
     current_term: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    # Архивная группа остаётся в базе, но скрыта у участников и не синхронизируется.
+    is_archived: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
     memberships: Mapped[list[Membership]] = relationship(
         back_populates="group", cascade="all, delete-orphan"
@@ -399,6 +405,27 @@ class AuditLog(Base):
     entity_type: Mapped[str] = mapped_column(String(32), default="", nullable=False)
     entity_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     payload: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+
+
+class StoredFile(Base):
+    """Кусок приложенного файла, если диск хостинга непостоянный.
+
+    Включается настройкой ``STORAGE_BACKEND=db``. Ключ — то же имя, которое
+    лежит в ``Document.file_path``. Файл режется на части по 1 МБ: TiDB
+    ограничивает размер одной строки 6 МБ по умолчанию, да и обычный BLOB
+    в MySQL вмещает лишь 64 КБ. LONGBLOB с запасом покрывает часть.
+    """
+
+    __tablename__ = "stored_files"
+
+    key: Mapped[str] = mapped_column(String(80), primary_key=True)
+    part: Mapped[int] = mapped_column(Integer, primary_key=True, default=0)
+    data: Mapped[bytes] = mapped_column(
+        LargeBinary().with_variant(LONGBLOB(), "mysql"), nullable=False
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, nullable=False
     )

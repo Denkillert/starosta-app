@@ -11,7 +11,7 @@ from ..config import settings
 from ..constants import DocStatus, DocType
 from ..models import Document, Group, Membership, User
 from ..utils import now_local
-from . import audit
+from . import audit, storage
 from .attendance import apply_document, revert_document
 
 DEFAULT_STATUS: dict[str, str] = {
@@ -384,7 +384,7 @@ def attach_file(
     original_name: str,
     actor: User | None = None,
 ) -> Document:
-    _remove_file(document.file_path)
+    _remove_file(db, document.file_path)
     document.file_path = stored_name
     document.file_name = original_name
     audit.log(
@@ -403,7 +403,7 @@ def attach_file(
 def delete_document(db: Session, *, document: Document, actor: User | None = None) -> None:
     if document.type in (DocType.ORDER, DocType.CERTIFICATE, DocType.STATEMENT):
         revert_document(db, document)
-    _remove_file(document.file_path)
+    _remove_file(db, document.file_path)
     group_id = document.group_id
     document_id = document.id
     db.delete(document)
@@ -418,7 +418,7 @@ def delete_document(db: Session, *, document: Document, actor: User | None = Non
     db.commit()
 
 
-def save_bytes(data: bytes, filename: str) -> str:
+def save_bytes(db: Session, data: bytes, filename: str) -> str:
     if len(data) > settings.max_upload_mb * 1024 * 1024:
         raise DocumentError(f"Файл больше {settings.max_upload_mb} МБ")
     suffix = Path(filename or "").suffix.lower()
@@ -427,25 +427,24 @@ def save_bytes(data: bytes, filename: str) -> str:
             "Можно прикладывать PDF, изображения или документы Word"
         )
     stored = f"{uuid.uuid4().hex}{suffix}"
-    (settings.upload_dir / stored).write_bytes(data)
+    storage.put(db, stored, data)
     return stored
 
 
-def file_path(document: Document) -> Path | None:
+def read_file(db: Session, document: Document) -> bytes | None:
+    """Содержимое приложенного файла или None, если его нет."""
     if not document.file_path:
         return None
-    path = settings.upload_dir / document.file_path
-    return path if path.exists() else None
+    return storage.read(db, document.file_path)
 
 
-def _remove_file(stored_name: str | None) -> None:
-    if not stored_name:
-        return
-    path = settings.upload_dir / stored_name
-    try:
-        path.unlink(missing_ok=True)
-    except OSError:
-        pass
+def file_response(document: Document, data: bytes):
+    name = document.file_name or document.file_path or "document"
+    return storage.response(data, name)
+
+
+def _remove_file(db: Session, stored_name: str | None) -> None:
+    storage.remove(db, stored_name)
 
 
 def _period_filter(stmt, date_from: date | None, date_to: date | None):

@@ -44,21 +44,26 @@
           <span class="brand-sub">неофициальный помощник</span>
         </span>
       </a>
-      {% if ctx.group %}
+      {% if ctx.user.is_superuser or ctx.group %}
         <div class="topbar-right">
-          {% if ctx.groups|length > 1 %}
-            <form method="get" action="{{ request.url.path }}" class="group-switch">
-              {% if request.query_params.get('term') %}
-                <input type="hidden" name="term" value="{{ request.query_params.get('term') }}">
-              {% endif %}
-              <select name="group" onchange="this.form.submit()" aria-label="Группа">
-                {% for group, membership in ctx.groups %}
-                  <option value="{{ group.id }}" {% if group.id == ctx.group.id %}selected{% endif %}>{{ group.code }}</option>
-                {% endfor %}
-              </select>
-            </form>
-          {% else %}
-            <span class="group-chip">{{ ctx.group.code }}</span>
+          {% if ctx.user.is_superuser %}
+            <a class="btn btn-ghost btn-sm admin-chip" href="/admin">Админ</a>
+          {% endif %}
+          {% if ctx.group %}
+            {% if ctx.groups|length > 1 %}
+              <form method="get" action="{{ request.url.path }}" class="group-switch">
+                {% if request.query_params.get('term') %}
+                  <input type="hidden" name="term" value="{{ request.query_params.get('term') }}">
+                {% endif %}
+                <select name="group" onchange="this.form.submit()" aria-label="Группа">
+                  {% for group, membership in ctx.groups %}
+                    <option value="{{ group.id }}" {% if group.id == ctx.group.id %}selected{% endif %}>{{ group.code }}</option>
+                  {% endfor %}
+                </select>
+              </form>
+            {% else %}
+              <span class="group-chip">{{ ctx.group.code }}</span>
+            {% endif %}
           {% endif %}
         </div>
       {% endif %}

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import socket
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
@@ -29,6 +30,10 @@ class Settings(BaseSettings):
     bot_username: str = ""
     web_base_url: str = "http://localhost:8000"
 
+    # Постоянные администраторы: Telegram ID через запятую/пробел.
+    # Они не снимаются из панели — только удалением из .env и перезапуском.
+    admin_telegram_ids: str = ""
+
     # В dev-режиме пользователь определяется по заголовку X-Telegram-Id
     # (или DEV_TELEGRAM_ID). В продакшене — только по подписанному initData.
     dev_mode: bool = True
@@ -39,6 +44,9 @@ class Settings(BaseSettings):
     dev_user_name: str = "Староста"
 
     upload_dir: Path = BASE_DIR / "data" / "uploads"
+    # fs — файлы в UPLOAD_DIR (локально, VPS); db — в таблице stored_files
+    # (Render/Fly: там диск контейнера стирается при перезапуске).
+    storage_backend: str = "fs"
     max_upload_mb: int = 10
     timezone: str = "Europe/Minsk"
 
@@ -116,6 +124,15 @@ class Settings(BaseSettings):
             "Запусти cloudflared/ngrok и пропиши https://... в WEB_BASE_URL в .env, "
             "затем перезапусти бота и настрой /setmenubutton в @BotFather."
         )
+
+    @property
+    def admin_ids(self) -> set[int]:
+        """Telegram ID постоянных админов из ADMIN_TELEGRAM_IDS."""
+        return {
+            int(chunk)
+            for chunk in re.split(r"[\s,;]+", self.admin_telegram_ids or "")
+            if chunk.isdigit()
+        }
 
 
 settings = Settings()

@@ -95,7 +95,13 @@ def sync_due_groups(
 ) -> list[SyncOutcome]:
     """Синхронизирует устаревшие семестры всех групп с паузой между запросами."""
     pause = settings.polessu_crawl_delay_seconds if delay is None else delay
-    groups = list(db.scalars(select(Group).order_by(Group.id)).all())
+    groups = list(
+        db.scalars(
+            select(Group)
+            .where(Group.is_archived.is_(False))
+            .order_by(Group.id)
+        ).all()
+    )
     outcomes: list[SyncOutcome] = []
     requested = False
 

@@ -5,6 +5,7 @@ import secrets
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from ..config import settings
 from ..constants import Funding, MemberStatus, Role
 from ..models import Attendance, Group, Lesson, LessonOccurrence, Membership, User
 from ..utils import lesson_fits_member, name_sort_key, subgroup_number
@@ -41,12 +42,21 @@ def _find_by_name(
     return None
 
 
-def generate_invite_code(db: Session, length: int = 6) -> str:
+def _generate_code(db: Session, column, length: int) -> str:
     for _ in range(20):
         code = "".join(secrets.choice(INVITE_ALPHABET) for _ in range(length))
-        if not db.scalar(select(Group.id).where(Group.invite_code == code)):
+        if not db.scalar(select(Group.id).where(column == code)):
             return code
     raise GroupError("Не удалось сгенерировать код приглашения")
+
+
+def generate_invite_code(db: Session, length: int = 6) -> str:
+    return _generate_code(db, Group.invite_code, length)
+
+
+def generate_head_invite_code(db: Session, length: int = 8) -> str:
+    """Одноразовый код, по которому первый вошедший становится старостой."""
+    return _generate_code(db, Group.head_invite_code, length)
 
 
 def ensure_user(
@@ -64,6 +74,7 @@ def ensure_user(
             telegram_id=telegram_id,
             full_name=full_name.strip() or "Пользователь",
             username=username,
+            is_superuser=telegram_id is not None and telegram_id in settings.admin_ids,
         )
         db.add(user)
         db.flush()
@@ -77,8 +88,47 @@ def ensure_user(
     if username and user.username != username:
         user.username = username
         changed = True
+    if telegram_id is not None and telegram_id in settings.admin_ids and not user.is_superuser:
+        # Админ из .env получает права сразу при входе, даже если аккаунт
+        # существовал раньше.
+        user.is_superuser = True
+        changed = True
     user._is_dirty = changed  # type: ignore[attr-defined]
     return user
+
+
+def _new_group(
+    db: Session,
+    *,
+    code: str,
+    name: str | None = None,
+    university: str = "ПолесГУ",
+    current_term: int = 1,
+    exclude_id: int | None = None,
+) -> Group:
+    code = " ".join((code or "").split())
+    if not code:
+        raise GroupError("Укажите номер группы, например 24ИТ-2")
+    if len(code) > 32:
+        raise GroupError("Слишком длинный номер группы")
+    duplicate = select(Group.id).where(Group.code == code)
+    if exclude_id is not None:
+        duplicate = duplicate.where(Group.id != exclude_id)
+    if db.scalar(duplicate):
+        raise GroupError("Группа с таким номером уже существует")
+    if current_term not in (1, 2):
+        current_term = 1
+
+    group = Group(
+        code=code,
+        name=(name or "").strip() or code,
+        university=(university or "").strip() or "ПолесГУ",
+        invite_code=generate_invite_code(db),
+        current_term=current_term,
+    )
+    db.add(group)
+    db.flush()
+    return group
 
 
 def create_group(
@@ -90,24 +140,13 @@ def create_group(
     university: str = "ПолесГУ",
     current_term: int = 1,
 ) -> tuple[Group, Membership]:
-    code = " ".join(code.split())
-    if not code:
-        raise GroupError("Укажите номер группы, например 24ИТ-2")
-    if len(code) > 32:
-        raise GroupError("Слишком длинный номер группы")
-    if db.scalar(select(Group.id).where(Group.code == code)):
-        raise GroupError("Группа с таким номером уже существует")
-
-    group = Group(
+    group = _new_group(
+        db,
         code=code,
-        name=name or code,
+        name=name,
         university=university,
-        invite_code=generate_invite_code(db),
         current_term=current_term,
     )
-    db.add(group)
-    db.flush()
-
     membership = Membership(
         group_id=group.id,
         user_id=user.id,
@@ -131,11 +170,122 @@ def create_group(
     return group, membership
 
 
+def create_group_as_admin(
+    db: Session,
+    *,
+    actor: User,
+    code: str,
+    name: str | None = None,
+    university: str = "ПолесГУ",
+    current_term: int = 1,
+) -> Group:
+    """Создаёт группу без старосты и выдаёт одноразовую ссылку для него."""
+    group = _new_group(
+        db,
+        code=code,
+        name=name,
+        university=university,
+        current_term=current_term,
+    )
+    group.head_invite_code = generate_head_invite_code(db)
+    audit.log(
+        db,
+        action="admin.group.create",
+        group_id=group.id,
+        actor_id=actor.id,
+        entity_type="group",
+        entity_id=group.id,
+        payload={"code": group.code},
+    )
+    db.commit()
+    db.refresh(group)
+    return group
+
+
+def _join_as_head(
+    db: Session, *, group: Group, user: User, code: str
+) -> tuple[Group, Membership]:
+    if group.is_archived:
+        raise GroupError("Группа в архиве: вход по приглашению закрыт")
+
+    membership = db.scalar(
+        select(Membership).where(
+            Membership.group_id == group.id, Membership.user_id == user.id
+        )
+    )
+    if membership is None:
+        candidate = next(
+            (
+                member
+                for member in db.scalars(
+                    select(Membership).where(
+                        Membership.group_id == group.id,
+                        Membership.user_id.is_(None),
+                    )
+                ).all()
+                if _normalized_name(member.full_name)
+                == _normalized_name(user.full_name or "")
+            ),
+            None,
+        )
+        if candidate is not None:
+            membership = candidate
+            membership.user_id = user.id
+            membership.full_name = user.full_name or membership.full_name
+        else:
+            membership = Membership(
+                group_id=group.id,
+                user_id=user.id,
+                full_name=user.full_name or "Староста",
+                status=MemberStatus.ACTIVE,
+            )
+            db.add(membership)
+            db.flush()
+
+    membership.role = Role.HEAD
+    membership.status = MemberStatus.ACTIVE
+    membership.needs_review = False
+    # У группы один староста: прежнего понижаем, заместителей не трогаем.
+    for other in db.scalars(
+        select(Membership).where(
+            Membership.group_id == group.id,
+            Membership.role == Role.HEAD,
+            Membership.status == MemberStatus.ACTIVE,
+            Membership.id != membership.id,
+        )
+    ).all():
+        other.role = Role.STUDENT
+    # Код одноразовый: после успешного входа он больше не действует.
+    group.head_invite_code = None
+    audit.log(
+        db,
+        action="group.head_invite",
+        group_id=group.id,
+        actor_id=user.id,
+        entity_type="membership",
+        entity_id=membership.id,
+        payload={"code": code},
+    )
+    db.commit()
+    return group, membership
+
+
 def join_by_invite(db: Session, *, user: User, invite_code: str) -> tuple[Group, Membership]:
     invite_code = invite_code.strip().upper()
+    if not invite_code:
+        raise GroupError("Укажите код приглашения")
+
+    head_group = db.scalar(
+        select(Group).where(Group.head_invite_code == invite_code)
+    )
+    if head_group is not None:
+        return _join_as_head(db, group=head_group, user=user, code=invite_code)
+
     group = db.scalar(select(Group).where(Group.invite_code == invite_code))
     if group is None:
         raise GroupError("Код приглашения не найден")
+    if group.is_archived:
+        raise GroupError("Группа в архиве: вход по приглашению закрыт")
 
     existing = db.scalar(
         select(Membership).where(
@@ -406,6 +556,88 @@ def link_pending_to_member(
     return target
 
 
+def assign_head(
+    db: Session,
+    *,
+    group: Group,
+    user: User,
+    actor: User | None = None,
+    demote_others: bool = True,
+) -> Membership:
+    """Назначает старосту по уже существующему пользователю.
+
+    Прежних старост понижаем до студента, чтобы у группы был один староста.
+    Заместителей не трогаем.
+    """
+    if group.is_archived:
+        raise GroupError("Группа в архиве: сначала разархивируйте её")
+
+    membership = db.scalar(
+        select(Membership).where(
+            Membership.group_id == group.id, Membership.user_id == user.id
+        )
+    )
+    if membership is None:
+        candidate = next(
+            (
+                member
+                for member in db.scalars(
+                    select(Membership).where(
+                        Membership.group_id == group.id,
+                        Membership.user_id.is_(None),
+                    )
+                ).all()
+                if _normalized_name(member.full_name)
+                == _normalized_name(user.full_name or "")
+            ),
+            None,
+        )
+        if candidate is not None:
+            membership = candidate
+            membership.user_id = user.id
+        else:
+            membership = Membership(
+                group_id=group.id,
+                user_id=user.id,
+                full_name=user.full_name or "Староста",
+                status=MemberStatus.ACTIVE,
+            )
+            db.add(membership)
+            db.flush()
+
+    demoted: list[int] = []
+    if demote_others:
+        for other in db.scalars(
+            select(Membership).where(
+                Membership.group_id == group.id,
+                Membership.role == Role.HEAD,
+                Membership.status == MemberStatus.ACTIVE,
+                Membership.id != membership.id,
+            )
+        ).all():
+            other.role = Role.STUDENT
+            demoted.append(other.id)
+
+    membership.role = Role.HEAD
+    membership.status = MemberStatus.ACTIVE
+    membership.needs_review = False
+    audit.log(
+        db,
+        action="admin.group.assign_head",
+        group_id=group.id,
+        actor_id=actor.id if actor else None,
+        entity_type="membership",
+        entity_id=membership.id,
+        payload={
+            "telegram_id": user.telegram_id,
+            "user_id": user.id,
+            "demoted": demoted,
+        },
+    )
+    db.commit()
+    return membership
+
+
 def _ensure_not_last_head(db: Session, membership: Membership) -> None:
     # Выбывший староста не считается действующим, поэтому его можно
     # понизить/исключить, даже если других старост нет.
@@ -427,9 +659,11 @@ def memberships_for_user(db: Session, user_id: int) -> list[Membership]:
     return list(
         db.scalars(
             select(Membership)
+            .join(Group, Membership.group_id == Group.id)
             .where(
                 Membership.user_id == user_id,
                 Membership.status == MemberStatus.ACTIVE,
+                Group.is_archived.is_(False),
             )
             .order_by(Membership.id)
         ).all()
@@ -442,9 +676,11 @@ def membership_for_telegram(
     stmt = (
         select(Membership)
         .join(User, Membership.user_id == User.id)
+        .join(Group, Membership.group_id == Group.id)
         .where(
             User.telegram_id == telegram_id,
             Membership.status == MemberStatus.ACTIVE,
+            Group.is_archived.is_(False),
         )
         .order_by(Membership.id)
     )

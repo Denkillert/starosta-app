@@ -15,3 +15,7 @@ data/
 .idea/
 .vscode/
 *.log
+
+# Локальные бэкапы и архивы для переноса данных на сервер.
+backups/
+starosta-data.tar.gz

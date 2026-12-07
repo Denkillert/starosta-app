@@ -108,6 +108,10 @@ def _copy_group(db: Session, conn: Connection, group: Group) -> None:
     user_ids |= {row["marked_by_id"] for row in attendance if row["marked_by_id"]}
     user_ids |= {row["actor_id"] for row in audits if row["actor_id"]}
     users = _select_rows(db, User.__table__, User.id.in_(user_ids)) if user_ids else []
+    # Файл группы могут передать другому человеку: права админа и блокировки
+    # в него не попадают.
+    for row in users:
+        row["is_superuser"] = False
 
     # Порядок важен: сначала родители, потом строки со ссылками на них.
     for table, rows in (

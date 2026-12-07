@@ -470,11 +470,10 @@ def test_404_page(api_client):
     assert "не найдена" in response.text.lower()
 
 
-def test_demo_seed_flow(client):
-    response = client.post("/actions/demo", follow_redirects=True)
-    assert response.status_code == 200, response.text
-    assert "24ИТ-2" in response.text
-    assert "Пары сегодня" in response.text
+def test_demo_action_removed(client):
+    """Демо-группа убрана совсем: публичного маршрута больше нет."""
+    response = client.post("/actions/demo")
+    assert response.status_code == 404
 
 
 def test_attendance_action_targets_group_from_form(api_client, seeded, session_factory):

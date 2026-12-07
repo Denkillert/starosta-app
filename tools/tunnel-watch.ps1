@@ -188,8 +188,14 @@ function Start-SshTunnel {
     Stop-SshTunnels
     Start-Sleep -Milliseconds 700
     Remove-Item -LiteralPath $sshLog, $sshErrLog -ErrorAction SilentlyContinue
-    $sshArguments = @(
-        '-T',
+    # SSH-ключ делает имя поддомена постоянным: localhost.run запоминает
+    # ключ и при обрыве/перезапуске выдаёт тот же адрес, а не новый.
+    $sshKey = Join-Path $env:USERPROFILE '.ssh\id_ed25519'
+    $sshArguments = @('-T')
+    if (Test-Path $sshKey) {
+        $sshArguments += @('-i', $sshKey, '-o', 'IdentitiesOnly=yes')
+    }
+    $sshArguments += @(
         '-o', 'StrictHostKeyChecking=accept-new',
         '-o', "UserKnownHostsFile=$knownHosts",
         '-o', 'ServerAliveInterval=15',
@@ -197,9 +203,13 @@ function Start-SshTunnel {
         '-o', 'TCPKeepAlive=yes',
         '-o', 'ConnectTimeout=15',
         '-o', 'ExitOnForwardFailure=yes',
-        '-R', "80:127.0.0.1:$Port",
-        'nokey@localhost.run'
+        '-R', "80:127.0.0.1:$Port"
     )
+    if (Test-Path $sshKey) {
+        $sshArguments += 'localhost.run'
+    } else {
+        $sshArguments += 'nokey@localhost.run'
+    }
     Start-Process -FilePath $sshExe -ArgumentList $sshArguments `
         -RedirectStandardOutput $sshLog -RedirectStandardError $sshErrLog `
         -WindowStyle Hidden -WorkingDirectory $Root

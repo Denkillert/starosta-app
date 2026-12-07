@@ -65,12 +65,18 @@ def _membership_info(telegram_id: int) -> dict | None:
 def _no_group_text() -> str:
     text = (
         "Вы ещё не в группе.\n\n"
-        "Откройте приложение и создайте группу или присоединитесь по коду.\n"
-        "Можно также отправить боту код приглашения одним сообщением."
+        "Получите код приглашения у старосты или администратора и отправьте "
+        "его боту одним сообщением — или введите код в приложении."
     )
     if settings.bot_username:
         text += f"\n\n@{settings.bot_username}"
     return text
+
+
+def _is_admin(telegram_id: int) -> bool:
+    with SessionLocal() as db:
+        user = db.scalar(select(User).where(User.telegram_id == telegram_id))
+        return bool(user and user.is_superuser)
 
 
 def _app_keyboard() -> InlineKeyboardMarkup | None:
@@ -101,6 +107,19 @@ def _app_hint() -> str:
         "Открывается в браузере телефона — телефон должен быть в той же Wi-Fi. "
         "Режим Mini App внутри Telegram включается только на HTTPS-адресе "
         "(cloudflared/ngrok)."
+    )
+
+
+def _admin_keyboard() -> InlineKeyboardMarkup:
+    url = f"{settings.web_url}/admin"
+    if settings.web_app_enabled:
+        return InlineKeyboardMarkup(
+            inline_keyboard=[
+                [InlineKeyboardButton(text="Открыть админ-панель", web_app=WebAppInfo(url=url))]
+            ]
+        )
+    return InlineKeyboardMarkup(
+        inline_keyboard=[[InlineKeyboardButton(text="Открыть админ-панель", url=url)]]
     )
 
 
@@ -340,7 +359,7 @@ async def cmd_start(message: Message, command: CommandObject) -> None:
             f"роль: {Role.LABELS.get(info['role'], info['role'])}."
         )
     else:
-        header = "Вы пока не в группе."
+        header = "Вы пока не в группе. Код приглашения даёт староста или администратор."
 
     text = (
         f"<b>Староста</b> — неофициальный помощник.\n\n"
@@ -355,6 +374,7 @@ async def cmd_start(message: Message, command: CommandObject) -> None:
         "/documents — последние документы\n"
         "/invite — код и ссылка-приглашение\n"
         "/sync — обновить расписание с сайта вуза\n"
+        "/admin — админ-панель\n"
         "/help — помощь"
     ) + _app_hint()
     await message.answer(text, reply_markup=_app_keyboard())
@@ -367,13 +387,13 @@ async def cmd_start(message: Message, command: CommandObject) -> None:
 async def cmd_help(message: Message) -> None:
     await message.answer(
         "<b>Как пользоваться</b>\n\n"
-        "1. Откройте приложение и создайте группу или присоединитесь по коду.\n"
-        "2. Староста загружает расписание с polessu.by.\n"
-        "3. Посещаемость отмечается в журнале приложения.\n"
-        "4. Распоряжения и справки автоматически ставят «уважительную».\n\n"
-        "Код приглашения можно отправить боту одним сообщением — "
-        "он присоединит вас к группе.\n\n"
-        "Данные неофициальные: при расхождении приоритет у вуза."
+        "1. Получите код приглашения у старосты или администратора.\n"
+        "2. Присоединитесь к группе по коду в приложении или сообщением боту.\n"
+        "3. Староста загружает расписание с polessu.by.\n"
+        "4. Посещаемость отмечается в журнале приложения.\n"
+        "5. Распоряжения и справки автоматически ставят «уважительную».\n\n"
+        "Группы создаёт администратор. Данные неофициальные: при расхождении "
+        "приоритет у вуза."
         + _app_hint(),
         reply_markup=_app_keyboard(),
     )
@@ -397,6 +417,18 @@ async def cmd_app(message: Message) -> None:
             "2. Перезапусти бота — кнопку меню он обновит сам",
             reply_markup=keyboard,
         )
+
+
+@router.message(Command("admin"))
+async def cmd_admin(message: Message) -> None:
+    if not _is_admin(message.from_user.id):
+        await message.answer("Админ-панель доступна только администратору.")
+        return
+    await message.answer(
+        "<b>Админ-панель</b>\n\n"
+        "Группы, старосты, пользователи, журнал действий и система.",
+        reply_markup=_admin_keyboard(),
+    )
 
 
 @router.message(Command("today"))
@@ -570,6 +602,7 @@ async def main() -> None:
                 BotCommand(command="documents", description="Последние документы"),
                 BotCommand(command="invite", description="Код приглашения"),
                 BotCommand(command="sync", description="Обновить расписание"),
+                BotCommand(command="admin", description="Админ-панель"),
                 BotCommand(command="help", description="Помощь"),
             ]
         )

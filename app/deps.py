@@ -112,6 +112,19 @@ def get_current_user(request: Request, db: DbSession) -> User:
 CurrentUser = Annotated[User, Depends(get_current_user)]
 
 
+def require_superuser(user: CurrentUser) -> User:
+    """Пускает только администратора. Флаг читается из БД на каждом запросе."""
+    if not user.is_superuser:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Доступ только администратору",
+        )
+    return user
+
+
+AdminUser = Annotated[User, Depends(require_superuser)]
+
+
 def get_optional_user(request: Request, db: DbSession) -> User | None:
     """Пользователь, если он вошёл; иначе None (для ссылок-скачиваний с токеном)."""
     try:
@@ -129,6 +142,8 @@ def group_for_user(db: Session, user: User, group_id: int) -> tuple[Group, Membe
     group = db.get(Group, group_id)
     if group is None:
         raise HTTPException(status_code=404, detail="Группа не найдена")
+    if group.is_archived:
+        raise HTTPException(status_code=403, detail="Группа в архиве")
     membership = find_membership(db, user.id, group_id)
     if membership is None or membership.status != MemberStatus.ACTIVE:
         raise HTTPException(status_code=403, detail="Вы не состоите в этой группе")
