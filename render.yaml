@@ -1,0 +1,46 @@
+# Render Blueprint: «Староста» — веб + бот в одном бесплатном контейнере.
+# База — TiDB Cloud Starter (MySQL), файлы — в таблице stored_files:
+# диск Render на free-плане стирается при каждом перезапуске.
+#
+# Секреты (sync: false) Render спросит при создании Blueprint:
+#   BOT_TOKEN, DATABASE_URL, SESSION_SECRET, ADMIN_TELEGRAM_IDS.
+# Адрес ниже должен совпадать с фактическим именем сервиса Render.
+services:
+  - type: web
+    name: starosta-ejournaly
+    runtime: docker
+    plan: free
+    region: frankfurt
+    healthCheckPath: /health
+    autoDeployTrigger: commit
+    envVars:
+      - key: WEB_BASE_URL
+        value: https://starosta-ejournaly.onrender.com
+      - key: DEV_MODE
+        value: "false"
+      - key: DEV_MODE_PUBLIC
+        value: "false"
+      - key: STORAGE_BACKEND
+        value: db
+      - key: TIMEZONE
+        value: Europe/Minsk
+      - key: TZ
+        value: Europe/Minsk
+      - key: HOST
+        value: 0.0.0.0
+      - key: SCHEDULER_ENABLED
+        value: "true"
+      - key: NOTIFY_STAFF_ON_JOIN
+        value: "true"
+      - key: MAX_UPLOAD_MB
+        value: "10"
+      - key: BOT_TOKEN
+        sync: false
+      - key: BOT_USERNAME
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: SESSION_SECRET
+        sync: false
+      - key: ADMIN_TELEGRAM_IDS
+        sync: false

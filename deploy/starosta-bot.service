@@ -1,0 +1,19 @@
+[Unit]
+Description=Starosta Telegram bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/opt/starosta
+EnvironmentFile=/opt/starosta/.env
+ExecStart=/opt/starosta/.venv/bin/python -m bot.main
+Restart=always
+RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

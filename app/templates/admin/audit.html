@@ -1,0 +1,93 @@
+{% extends "admin/base.html" %}
+{% block title %}Журнал действий{% endblock %}
+{% block content %}
+<section class="page-head">
+  <div>
+    <h1>Журнал действий</h1>
+    <p class="muted">Все изменения в приложении и действия администратора.</p>
+  </div>
+  <a class="btn btn-ghost btn-sm"
+     href="{{ url_with('/admin/audit.csv', action=filters.action or None, group=filters.group_id, user=filters.user_id, date_from=filters.date_from.isoformat() if filters.date_from else None, date_to=filters.date_to.isoformat() if filters.date_to else None) }}">
+    Скачать CSV
+  </a>
+</section>
+
+<section class="card">
+  <form method="get" action="/admin/audit" class="toolbar admin-filter">
+    <label class="field compact">
+      <span>Действие</span>
+      <select name="action">
+        <option value="">Все</option>
+        {% for value in actions %}
+          <option value="{{ value }}" {{ 'selected' if filters.action == value }}>{{ action_label(value) }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label class="field compact">
+      <span>Группа</span>
+      <select name="group">
+        <option value="">Все</option>
+        {% for group in groups %}
+          <option value="{{ group.id }}" {{ 'selected' if filters.group_id == group.id }}>{{ group.code }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label class="field compact">
+      <span>ID пользователя</span>
+      <input name="user" inputmode="numeric" value="{{ filters.user_id or '' }}" placeholder="123">
+    </label>
+    <label class="field compact">
+      <span>С</span>
+      <input type="date" name="date_from" value="{{ filters.date_from.isoformat() if filters.date_from else '' }}">
+    </label>
+    <label class="field compact">
+      <span>По</span>
+      <input type="date" name="date_to" value="{{ filters.date_to.isoformat() if filters.date_to else '' }}">
+    </label>
+    <button class="btn btn-sm" type="submit">Показать</button>
+  </form>
+</section>
+
+<section class="card">
+  <div class="card-head">
+    <h2 class="card-title">Записи</h2>
+    <span class="badge muted">{{ total }}</span>
+  </div>
+  {% if entries %}
+    <div class="table-wrap">
+      <table class="table">
+        <thead>
+          <tr><th>Когда</th><th>Кто</th><th>Группа</th><th>Действие</th><th>Объект</th></tr>
+        </thead>
+        <tbody>
+          {% for entry in entries %}
+            <tr>
+              <td class="nowrap">{{ entry.log.created_at|dt }}</td>
+              <td>{{ entry.actor_name or entry.actor_username or '—' }}</td>
+              <td>{{ entry.group_code or '—' }}</td>
+              <td>{{ action_label(entry.log.action) }}</td>
+              <td class="mono small">{{ entry.log.entity_type }}{% if entry.log.entity_id %}:{{ entry.log.entity_id }}{% endif %}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+
+    {% if pages > 1 %}
+      <div class="toolbar admin-pagination">
+        {% if page > 1 %}
+          <a class="btn btn-ghost btn-sm"
+             href="{{ url_with('/admin/audit', action=filters.action or None, group=filters.group_id, user=filters.user_id, date_from=filters.date_from.isoformat() if filters.date_from else None, date_to=filters.date_to.isoformat() if filters.date_to else None, page=page-1) }}">Назад</a>
+        {% endif %}
+        <span class="muted small">Страница {{ page }} из {{ pages }}</span>
+        {% if page < pages %}
+          <a class="btn btn-ghost btn-sm"
+             href="{{ url_with('/admin/audit', action=filters.action or None, group=filters.group_id, user=filters.user_id, date_from=filters.date_from.isoformat() if filters.date_from else None, date_to=filters.date_to.isoformat() if filters.date_to else None, page=page+1) }}">Вперёд</a>
+        {% endif %}
+      </div>
+    {% endif %}
+  {% else %}
+    <p class="empty">Записей по этим фильтрам нет.</p>
+  {% endif %}
+</section>
+{% endblock %}

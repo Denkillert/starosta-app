@@ -1,0 +1,379 @@
+{% extends "admin/base.html" %}
+{% block title %}{{ group.code }}{% endblock %}
+{% block content %}
+<section class="page-head">
+  <div>
+    <h1>
+      Группа {{ group.code }}
+      {% if group.is_archived %}<span class="badge muted">архив</span>{% endif %}
+    </h1>
+    <p class="muted">{{ group.name }} · {{ group.university }} · семестр {{ group.current_term }}</p>
+  </div>
+  <div class="toolbar">
+    <a class="btn btn-ghost btn-sm" href="/admin/groups">К списку</a>
+    {% if group.is_archived %}
+      <form method="post" action="/admin/groups/{{ group.id }}/unarchive">
+        <button class="btn btn-sm" type="submit">Разархивировать</button>
+      </form>
+    {% else %}
+      <form method="post" action="/admin/groups/{{ group.id }}/archive"
+            onsubmit="return confirm('Отправить группу в архив? Участники перестанут её видеть.');">
+        <button class="btn btn-danger btn-sm" type="submit">В архив</button>
+      </form>
+    {% endif %}
+  </div>
+</section>
+
+<section class="card">
+  <div class="card-head"><h2 class="card-title">Основное</h2></div>
+  <form method="post" action="/admin/groups/{{ group.id }}/edit" class="stack">
+    <div class="form-row">
+      <label class="field">
+        <span>Номер группы</span>
+        <input name="code" value="{{ group.code }}" required maxlength="32">
+      </label>
+      <label class="field">
+        <span>Название</span>
+        <input name="name" value="{{ group.name }}" maxlength="160">
+      </label>
+    </div>
+    <div class="form-row">
+      <label class="field">
+        <span>Вуз</span>
+        <input name="university" value="{{ group.university }}" maxlength="160">
+      </label>
+      <label class="field">
+        <span>Текущий семестр</span>
+        <select name="current_term">
+          <option value="1" {{ 'selected' if group.current_term == 1 }}>1</option>
+          <option value="2" {{ 'selected' if group.current_term == 2 }}>2</option>
+        </select>
+      </label>
+    </div>
+    <button class="btn" type="submit">Сохранить</button>
+  </form>
+</section>
+
+<section class="card">
+  <div class="card-head">
+    <h2 class="card-title">Приглашения</h2>
+    <span class="badge muted">коды видны только админу</span>
+  </div>
+  <div class="admin-invites">
+    <div class="admin-invite">
+      <div class="muted small">Код для студентов</div>
+      <div class="invite-code">{{ group.invite_code }}</div>
+      {% if settings.bot_username %}
+        <div class="mono small">https://t.me/{{ settings.bot_username }}?start={{ group.invite_code }}</div>
+      {% endif %}
+      <form method="post" action="/admin/groups/{{ group.id }}/invite/regenerate"
+            onsubmit="return confirm('Старый студенческий код перестанет работать. Продолжить?');">
+        <button class="btn btn-ghost btn-sm" type="submit">Новый код</button>
+      </form>
+    </div>
+    <div class="admin-invite">
+      <div class="muted small">Одноразовая ссылка старосты</div>
+      {% if group.head_invite_code %}
+        <div class="invite-code">{{ group.head_invite_code }}</div>
+        {% if settings.bot_username %}
+          <div class="mono small">https://t.me/{{ settings.bot_username }}?start={{ group.head_invite_code }}</div>
+        {% endif %}
+        <form method="post" action="/admin/groups/{{ group.id }}/head-invite/regenerate"
+              onsubmit="return confirm('Старая ссылка старосты перестанет работать. Продолжить?');">
+          <button class="btn btn-ghost btn-sm" type="submit">Новая ссылка</button>
+        </form>
+      {% else %}
+        <p class="muted small">Ссылка уже использована или ещё не создана.</p>
+        <form method="post" action="/admin/groups/{{ group.id }}/head-invite/regenerate">
+          <button class="btn btn-sm" type="submit">Создать ссылку</button>
+        </form>
+      {% endif %}
+    </div>
+  </div>
+</section>
+
+<section class="card">
+  <div class="card-head"><h2 class="card-title">Назначить старосту</h2></div>
+  <p class="muted small">
+    Пользователь должен хотя бы раз открыть бота. Если его нет в списке —
+    отправьте одноразовую ссылку выше.
+  </p>
+  <form method="post" action="/admin/groups/{{ group.id }}/assign-head" class="toolbar">
+    <label class="field compact">
+      <span>Telegram ID</span>
+      <input name="telegram_id" inputmode="numeric" placeholder="1376977967" required>
+    </label>
+    <button class="btn btn-sm" type="submit">Назначить</button>
+  </form>
+  {% if data.heads %}
+    <p class="muted small">Сейчас: {{ data.heads|map(attribute='full_name')|join(', ') }}.</p>
+  {% endif %}
+</section>
+
+<section class="card">
+  <div class="card-head">
+    <h2 class="card-title">Участники</h2>
+    <span class="badge muted">{{ data.members|length }}</span>
+  </div>
+
+  {% if data.pending %}
+    <h3 class="admin-subtitle">Заявки на проверку</h3>
+    {% for member in data.pending %}
+      <div class="admin-member pending">
+        <div class="admin-member-main">
+          <b>{{ member.full_name }}</b>
+          {% if member.user %}<span class="muted small">@{{ member.user.username or member.user.telegram_id }}</span>{% endif %}
+        </div>
+        <form method="post" action="/admin/groups/{{ group.id }}/members/link" class="toolbar">
+          <input type="hidden" name="pending_id" value="{{ member.id }}">
+          <select name="target_id" required>
+            <option value="">Привязать к студенту…</option>
+            {% for target in data.unlinked %}
+              {% if target.id != member.id %}
+                <option value="{{ target.id }}">{{ target.full_name }}</option>
+              {% endif %}
+            {% endfor %}
+          </select>
+          <button class="btn btn-sm" type="submit">Привязать</button>
+        </form>
+      </div>
+    {% endfor %}
+  {% endif %}
+
+  <div class="admin-members">
+    {% for member in data.members %}
+      {% if not member.needs_review %}
+        <div class="admin-member {{ 'is-left' if member.status != MemberStatus.ACTIVE }}">
+          <div class="admin-member-main">
+            <div class="member-name">
+              {{ member.full_name }}
+              <span class="badge {{ 'ok' if member.role in Role.STAFF else 'muted' }}">{{ Role.LABELS[member.role] }}</span>
+              {% if member.status != MemberStatus.ACTIVE %}<span class="badge muted">{{ MemberStatus.LABELS[member.status] }}</span>{% endif %}
+              <span class="badge type">{{ Funding.SHORT[member.funding] }}</span>
+              {% if member.subgroup %}<span class="badge info">подгр. {{ member.subgroup }}</span>{% endif %}
+            </div>
+            <div class="muted small">
+              {% if member.user %}
+                @{{ member.user.username or '—' }} · Telegram {{ member.user.telegram_id }}
+              {% else %}
+                Telegram не привязан
+              {% endif %}
+            </div>
+          </div>
+          <details class="admin-member-edit">
+            <summary>Изменить</summary>
+            <form method="post" action="/admin/groups/{{ group.id }}/members/{{ member.id }}/update" class="stack">
+              <label class="field">
+                <span>ФИО</span>
+                <input name="full_name" value="{{ member.full_name }}" maxlength="160" required>
+              </label>
+              <div class="form-row">
+                <label class="field">
+                  <span>Роль</span>
+                  <select name="role">
+                    {% for role in Role.ALL %}
+                      <option value="{{ role }}" {{ 'selected' if member.role == role }}>{{ Role.LABELS[role] }}</option>
+                    {% endfor %}
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Статус</span>
+                  <select name="status">
+                    <option value="{{ MemberStatus.ACTIVE }}" {{ 'selected' if member.status == MemberStatus.ACTIVE }}>В группе</option>
+                    <option value="{{ MemberStatus.LEFT }}" {{ 'selected' if member.status == MemberStatus.LEFT }}>Выбыл</option>
+                  </select>
+                </label>
+              </div>
+              <div class="form-row">
+                <label class="field">
+                  <span>Форма обучения</span>
+                  <select name="funding">
+                    {% for funding in Funding.ALL %}
+                      <option value="{{ funding }}" {{ 'selected' if member.funding == funding }}>{{ Funding.LABELS[funding] }}</option>
+                    {% endfor %}
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Подгруппа</span>
+                  <select name="subgroup">
+                    <option value="" {{ 'selected' if member.subgroup is none }}>Не указана</option>
+                    <option value="1" {{ 'selected' if member.subgroup == 1 }}>1</option>
+                    <option value="2" {{ 'selected' if member.subgroup == 2 }}>2</option>
+                  </select>
+                </label>
+              </div>
+              <button class="btn btn-sm" type="submit">Сохранить</button>
+            </form>
+            {% if member.user %}
+              <form method="post" action="/admin/groups/{{ group.id }}/members/{{ member.id }}/unlink"
+                    onsubmit="return confirm('Отвязать Telegram? Посещаемость и документы сохранятся.');">
+                <button class="btn btn-ghost btn-sm" type="submit">Отвязать Telegram</button>
+              </form>
+            {% endif %}
+          </details>
+        </div>
+      {% endif %}
+    {% endfor %}
+  </div>
+
+  <h3 class="admin-subtitle">Добавить студента</h3>
+  <form method="post" action="/admin/groups/{{ group.id }}/members/add" class="stack">
+    <div class="form-row">
+      <label class="field">
+        <span>ФИО</span>
+        <input name="full_name" placeholder="Иванова Анна Сергеевна" required maxlength="160">
+      </label>
+      <label class="field">
+        <span>Роль</span>
+        <select name="role">
+          {% for role in Role.ALL %}
+            <option value="{{ role }}" {{ 'selected' if role == Role.STUDENT }}>{{ Role.LABELS[role] }}</option>
+          {% endfor %}
+        </select>
+      </label>
+    </div>
+    <div class="form-row">
+      <label class="field">
+        <span>Форма обучения</span>
+        <select name="funding">
+          {% for funding in Funding.ALL %}
+            <option value="{{ funding }}">{{ Funding.LABELS[funding] }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label class="field">
+        <span>Подгруппа</span>
+        <select name="subgroup">
+          <option value="">Не указана</option>
+          <option value="1">1</option>
+          <option value="2">2</option>
+        </select>
+      </label>
+    </div>
+    <button class="btn btn-sm" type="submit">Добавить</button>
+  </form>
+
+  <h3 class="admin-subtitle">Импорт из Excel</h3>
+  <p class="muted small">
+    Файл .xlsx с колонками «ФИО», «Подгруппа» и «Форма (Б/П)». Подгруппа и
+    форма необязательны. Существующие студенты с таким же ФИО обновляются,
+    дубликаты не создаются.
+  </p>
+  <form method="post" action="/admin/groups/{{ group.id }}/members/import"
+        enctype="multipart/form-data" class="stack">
+    <label class="field">
+      <span>Файл списка</span>
+      <input type="file" name="file" accept=".xlsx" required>
+    </label>
+    <button class="btn btn-sm" type="submit">Импортировать</button>
+  </form>
+</section>
+
+<section class="card">
+  <div class="card-head"><h2 class="card-title">Расписание</h2></div>
+  <div class="admin-sync-grid">
+    {% for term in (1, 2) %}
+      {% set snapshot = data.snapshots[term] %}
+      <div class="admin-sync">
+        <div><b>Семестр {{ term }}</b></div>
+        {% if snapshot %}
+          <div class="muted small">
+            {{ snapshot.lessons_count }} строк · {{ snapshot.weeks_count }} недель ·
+            {{ snapshot.fetched_at|dt }}
+          </div>
+          {% if snapshot.status == 'error' %}
+            <div class="badge bad">ошибка</div>
+            <div class="muted small">{{ snapshot.error }}</div>
+          {% else %}
+            <div class="badge ok">обновлено</div>
+          {% endif %}
+        {% else %}
+          <div class="muted small">Ещё не загружалось.</div>
+        {% endif %}
+        {% if not group.is_archived %}
+          <form method="post" action="/admin/groups/{{ group.id }}/sync">
+            <input type="hidden" name="term" value="{{ term }}">
+            <button class="btn btn-sm" type="submit">Обновить семестр {{ term }}</button>
+          </form>
+        {% endif %}
+      </div>
+    {% endfor %}
+  </div>
+</section>
+
+<section class="card">
+  <div class="card-head">
+    <h2 class="card-title">Документы</h2>
+    <span class="badge muted">{{ data.documents|length }}</span>
+  </div>
+  {% if data.documents %}
+    <div class="table-wrap">
+      <table class="table">
+        <thead><tr><th>Тип</th><th>Название</th><th>Номер</th><th>Период</th><th></th></tr></thead>
+        <tbody>
+          {% for document in data.documents %}
+            <tr>
+              <td><span class="badge type">{{ document.type|doc_label }}</span></td>
+              <td>
+                {{ document.title }}
+                {% if document.students %}<div class="muted small">{{ document.students|map(attribute='full_name')|join(', ') }}</div>{% endif %}
+              </td>
+              <td>{{ document.number or '—' }}</td>
+              <td class="nowrap">
+                {% set start = document.valid_from or document.issued_at %}
+                {% set end = document.valid_to or start %}
+                {% if start %}
+                  {{ start|date_short }}{% if end and end != start %} – {{ end|date_short }}{% endif %}
+                {% else %}—{% endif %}
+              </td>
+              <td>
+                <form method="post" action="/admin/groups/{{ group.id }}/documents/{{ document.id }}/delete"
+                      onsubmit="return confirm('Удалить документ? Отметки «У», поставленные им, будут сняты.');">
+                  <button class="btn btn-danger btn-sm" type="submit">Удалить</button>
+                </form>
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <p class="empty">Документов пока нет.</p>
+  {% endif %}
+</section>
+
+<section class="card">
+  <div class="card-head">
+    <h2 class="card-title">Журнал по группе</h2>
+    <a class="btn btn-ghost btn-sm" href="/admin/audit?group={{ group.id }}">Весь журнал</a>
+  </div>
+  {% if data.audit %}
+    <div class="table-wrap">
+      <table class="table">
+        <thead><tr><th>Когда</th><th>Кто</th><th>Действие</th></tr></thead>
+        <tbody>
+          {% for entry in data.audit %}
+            <tr>
+              <td class="nowrap">{{ entry.log.created_at|dt }}</td>
+              <td>{{ entry.actor_name or entry.actor_username or '—' }}</td>
+              <td>{{ action_label(entry.log.action) }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <p class="empty">Записей пока нет.</p>
+  {% endif %}
+</section>
+
+<section class="card admin-danger">
+  <div class="card-head"><h2 class="card-title">Экспорт и архив</h2></div>
+  <p class="muted small">
+    Экспорт отдаёт отдельный файл SQLite с данными только этой группы.
+    Флаги администратора в него не попадают. Жёсткое удаление — только через
+    <span class="mono">python -m app.cli delete-group</span> с подтверждением.
+  </p>
+  <a class="btn btn-ghost btn-sm" href="/admin/groups/{{ group.id }}/database.db">Скачать .db группы</a>
+</section>
+{% endblock %}

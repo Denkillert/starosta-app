@@ -36,6 +36,7 @@ from ..services import group_db as group_db_service
 from ..services import groups as groups_service
 from ..services import notify as notify_service
 from ..services import schedule as schedule_service
+from ..services import students_import as students_import_service
 from ..services import vedomosti as vedomosti_service
 from ..utils import (
     format_date,
@@ -209,6 +210,45 @@ def dashboard(request: Request, db: DbSession, user: CurrentUser):
         totals = attendance_service.totals([own] if own else [])
         members_count = 0
 
+    # Часы считаем по тому же месяцу, что и проценты: одна пара = 2 учебных
+    # часа. Предупреждение показываем и старосте, и самому студенту.
+    month_hours = attendance_service.month_matrix(
+        db, ctx.group.id, today.year, today.month
+    )
+    warning_hours = settings.absence_warning_hours
+    hour_warnings = (
+        attendance_service.hour_warnings(month_hours.students, warning_hours)
+        if ctx.is_staff
+        else []
+    )
+    my_hours = None
+    my_absences: list = []
+    my_absences_more = 0
+    my_warning = False
+    if ctx.membership is not None and not ctx.is_staff:
+        my_hours = next(
+            (
+                item
+                for item in month_hours.students
+                if item.member.id == ctx.membership.id
+            ),
+            None,
+        )
+        my_warning = bool(
+            warning_hours > 0
+            and my_hours
+            and my_hours.absent_hours >= warning_hours
+        )
+        all_absences = attendance_service.member_absences(
+            db,
+            ctx.group.id,
+            ctx.membership.id,
+            month_start,
+            today,
+        )
+        my_absences = all_absences[:12]
+        my_absences_more = max(0, len(all_absences) - len(my_absences))
+
     doc_counts = (
         documents_service.counts_by_type(db, ctx.group.id) if ctx.is_staff else {}
     )
@@ -230,6 +270,13 @@ def dashboard(request: Request, db: DbSession, user: CurrentUser):
         doc_counts=doc_counts,
         last_sync=attendance_service.last_sync_info(db, ctx.group.id, term),
         now=now_local(),
+        warning_hours=warning_hours,
+        hour_warnings=hour_warnings,
+        my_hours=my_hours,
+        my_absences=my_absences,
+        my_absences_more=my_absences_more,
+        my_warning=my_warning,
+        month_start=month_start,
     )
 
 
@@ -562,6 +609,24 @@ def stats_page(request: Request, db: DbSession, user: CurrentUser):
         db, ctx.group.id, date_from, date_to, member_id=personal_id
     )
 
+    absences = []
+    personal_absent_hours = 0
+    personal_excused_hours = 0
+    personal_warning = False
+    if personal_id is not None:
+        absences = attendance_service.member_absences(
+            db, ctx.group.id, personal_id, date_from, date_to
+        )
+        for entry in absences:
+            if entry.status == AttendanceStatus.EXCUSED:
+                personal_excused_hours += entry.hours
+            else:
+                personal_absent_hours += entry.hours
+        personal_warning = bool(
+            settings.absence_warning_hours > 0
+            and personal_absent_hours >= settings.absence_warning_hours
+        )
+
     return render(
         request,
         "stats.html",
@@ -573,6 +638,11 @@ def stats_page(request: Request, db: DbSession, user: CurrentUser):
         date_to=date_to,
         today=today,
         exclusion_notes=attendance_service.exclusion_notes(db, ctx.group.id),
+        absences=absences,
+        personal_absent_hours=personal_absent_hours,
+        personal_excused_hours=personal_excused_hours,
+        personal_warning=personal_warning,
+        warning_hours=settings.absence_warning_hours,
     )
 
 
@@ -654,6 +724,10 @@ def reports_page(request: Request, db: DbSession, user: CurrentUser):
     year, month = _parse_month(request.query_params.get("month"), today)
     report = vedomosti_service.propuski_report(db, ctx.group, year, month)
     paid = vedomosti_service.paid_report(db, ctx.group, year, month)
+    warning_hours = settings.absence_warning_hours
+    hour_warnings = attendance_service.hour_warnings(
+        report.students, warning_hours
+    )
 
     # Список месяцев: все, за которые в группе есть пары, плюс текущий и
     # выбранный. Так ведомость можно скачать за любой месяц в любую дату.
@@ -694,6 +768,8 @@ def reports_page(request: Request, db: DbSession, user: CurrentUser):
         # cookie нет, поэтому права подтверждает подпись в самой ссылке.
         propuski_token=sign_file_token(user_id=user.id, group_id=ctx.group.id),
         paid_token=sign_file_token(user_id=user.id, group_id=ctx.group.id),
+        warning_hours=warning_hours,
+        hour_warnings=hour_warnings,
     )
 
 
@@ -1179,6 +1255,59 @@ async def action_add_student(request: Request, db: DbSession, user: CurrentUser)
     except (groups_service.GroupError, ValueError) as exc:
         return _redirect(_back("/students", ctx), err=str(exc))
     return _redirect(_back("/students", ctx), msg="Студент добавлен")
+
+
+@router.post("/actions/students/import")
+async def action_import_students(request: Request, db: DbSession, user: CurrentUser):
+    """Импорт списка студентов из Excel: ФИО, подгруппа, форма обучения."""
+    form = await request.form()
+    ctx = build_context(
+        request, db, user, page="students", group_id=_form_group_id(form)
+    )
+    if ctx.group is None:
+        return _redirect("/", err="Сначала создайте группу")
+    if not _ensure_staff(ctx):
+        return _redirect(
+            _back("/students", ctx),
+            err="Импортировать студентов может староста или заместитель",
+        )
+
+    upload = form.get("file")
+    filename = str(getattr(upload, "filename", "") or "")
+    if not filename:
+        return _redirect(_back("/students", ctx), err="Выберите файл .xlsx")
+    if not filename.lower().endswith(".xlsx"):
+        return _redirect(
+            _back("/students", ctx),
+            err="Поддерживается только Excel-файл .xlsx",
+        )
+
+    data = await upload.read()
+    limit = max(1, settings.max_upload_mb) * 1024 * 1024
+    if len(data) > limit:
+        return _redirect(
+            _back("/students", ctx),
+            err=f"Файл больше {settings.max_upload_mb} МБ",
+        )
+
+    try:
+        result = await run_in_threadpool(
+            students_import_service.import_students,
+            db,
+            group=ctx.group,
+            data=data,
+            actor=user,
+        )
+    except students_import_service.StudentsImportError as exc:
+        return _redirect(_back("/students", ctx), err=str(exc))
+
+    error_text = None
+    if result.errors:
+        shown = result.errors[:4]
+        error_text = "Не разобраны строки: " + "; ".join(shown)
+        if len(result.errors) > len(shown):
+            error_text += f" …ещё {len(result.errors) - len(shown)}"
+    return _redirect(_back("/students", ctx), msg=result.summary, err=error_text)
 
 
 @router.post("/actions/students/{member_id}/update")

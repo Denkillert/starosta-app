@@ -110,6 +110,7 @@ def test_students_page_has_invite_code(api_client, seeded):
     response = api_client.get("/students")
     assert response.status_code == 200, response.text
     assert seeded["invite_code"] in response.text
+    assert "Импорт студентов из Excel" in response.text
 
 
 def test_documents_page_and_form(api_client):
@@ -578,6 +579,72 @@ def test_student_sees_only_personal_stats_and_no_documents(
     assert csv_response.status_code == 200
     assert own_name in csv_response.text
     assert all(name not in csv_response.text for name in others)
+
+
+def test_student_dashboard_shows_absences_and_warning(
+    client, seeded, session_factory, monkeypatch
+):
+    from app.constants import AttendanceStatus, MemberStatus, Role
+    from app.models import Membership, User
+    from app.services.groups import ensure_user
+
+    telegram_id = 555002
+    with session_factory() as db:
+        user = ensure_user(
+            db, telegram_id=telegram_id, full_name="Пропускающий Студент"
+        )
+        membership = Membership(
+            group_id=seeded["group_id"],
+            user_id=user.id,
+            full_name="Пропускающий Студент",
+            role=Role.STUDENT,
+            status=MemberStatus.ACTIVE,
+        )
+        db.add(membership)
+        db.flush()
+
+        occurrences = list(
+            db.scalars(
+                select(LessonOccurrence)
+                .where(
+                    LessonOccurrence.group_id == seeded["group_id"],
+                    LessonOccurrence.status == OccurrenceStatus.SCHEDULED,
+                )
+                .order_by(LessonOccurrence.date, LessonOccurrence.id)
+            ).all()
+        )
+        first = occurrences[0]
+        same_month = [
+            occurrence
+            for occurrence in occurrences
+            if (occurrence.date.year, occurrence.date.month)
+            == (first.date.year, first.date.month)
+        ][:3]
+        actor = db.get(User, seeded["user_id"])
+        for occurrence in same_month:
+            attendance_service.mark(
+                db,
+                occurrence=occurrence,
+                member=membership,
+                status=AttendanceStatus.ABSENT,
+                actor=actor,
+            )
+        db.commit()
+        subject_name = same_month[0].lesson.subject.name
+        fixed_day = first.date
+
+    monkeypatch.setattr("app.routers.web.today_local", lambda: fixed_day)
+    monkeypatch.setattr(
+        "app.routers.web.now_local",
+        lambda: datetime.combine(fixed_day, datetime.min.time()),
+    )
+
+    page = client.get("/", headers={"x-telegram-id": str(telegram_id)})
+    assert page.status_code == 200, page.text
+    assert "Много пропусков" in page.text
+    assert "Мои пропуски" in page.text
+    assert subject_name in page.text
+    assert f"{attendance_service.HOURS_PER_LESSON * 3} ч" in page.text
 
 
 def test_staff_can_exclude_only_elective_teacher(api_client, seeded, session_factory):

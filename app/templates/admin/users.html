@@ -1,0 +1,87 @@
+{% extends "admin/base.html" %}
+{% block title %}Пользователи{% endblock %}
+{% block content %}
+<section class="page-head">
+  <div>
+    <h1>Пользователи</h1>
+    <p class="muted">Администраторы, участники групп и пользователи без группы.</p>
+  </div>
+</section>
+
+<section class="card">
+  <form method="get" action="/admin/users" class="toolbar admin-filter">
+    <label class="field compact">
+      <span>Поиск</span>
+      <input name="q" value="{{ q }}" placeholder="ФИО, @username, Telegram ID" autocomplete="off">
+    </label>
+    <label class="field compact">
+      <span>Показать</span>
+      <select name="show">
+        <option value="all" {{ 'selected' if show == 'all' }}>Все</option>
+        <option value="admins" {{ 'selected' if show == 'admins' }}>Администраторы</option>
+        <option value="no_group" {{ 'selected' if show == 'no_group' }}>Без группы</option>
+      </select>
+    </label>
+    <button class="btn btn-sm" type="submit">Найти</button>
+  </form>
+</section>
+
+<section class="card">
+  {% if rows %}
+    <div class="table-wrap">
+      <table class="table">
+        <thead>
+          <tr><th>Пользователь</th><th>Telegram</th><th>Группы и роли</th><th>Статус</th><th></th></tr>
+        </thead>
+        <tbody>
+          {% for row in rows %}
+            <tr>
+              <td>
+                <a class="admin-strong" href="/admin/users/{{ row.user.id }}">{{ row.user.full_name }}</a>
+                {% if row.user.username %}<div class="muted small">@{{ row.user.username }}</div>{% endif %}
+              </td>
+              <td class="mono small">{{ row.user.telegram_id or '—' }}</td>
+              <td>
+                {% if row.memberships %}
+                  {% for membership in row.memberships %}
+                    <div class="small">
+                      <a href="/admin/groups/{{ membership.group_id }}">{{ membership.group.code if membership.group else membership.group_id }}</a>
+                      · {{ Role.LABELS.get(membership.role, membership.role) }}
+                    </div>
+                  {% endfor %}
+                {% else %}
+                  <span class="muted small">нет активных групп</span>
+                {% endif %}
+              </td>
+              <td>
+                {% if row.user.is_superuser %}
+                  <span class="badge ok">админ</span>
+                  {% if row.user.telegram_id in env_admin_ids %}<span class="badge muted">из .env</span>{% endif %}
+                {% else %}
+                  <span class="badge muted">пользователь</span>
+                {% endif %}
+              </td>
+              <td>
+                <div class="admin-row-actions">
+                  {% if not row.user.is_superuser %}
+                    <form method="post" action="/admin/users/{{ row.user.id }}/grant">
+                      <button class="btn btn-ghost btn-sm" type="submit">Выдать админа</button>
+                    </form>
+                  {% elif row.user.telegram_id not in env_admin_ids %}
+                    <form method="post" action="/admin/users/{{ row.user.id }}/revoke"
+                          onsubmit="return confirm('Снять права администратора?');">
+                      <button class="btn btn-ghost btn-sm" type="submit">Снять админа</button>
+                    </form>
+                  {% endif %}
+                </div>
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <p class="empty">Пользователи не найдены.</p>
+  {% endif %}
+</section>
+{% endblock %}

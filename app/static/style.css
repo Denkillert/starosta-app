@@ -282,6 +282,26 @@ ol {
   border-left: 4px solid var(--accent);
 }
 
+.card.callout.warning-card {
+  border-left-color: var(--bad);
+}
+
+.warning-card .card-title {
+  color: var(--bad);
+}
+
+.absence-item {
+  align-items: flex-start;
+}
+
+.absence-side {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
 .card-head {
   display: flex;
   align-items: flex-start;

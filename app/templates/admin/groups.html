@@ -1,0 +1,104 @@
+{% extends "admin/base.html" %}
+{% block title %}Группы{% endblock %}
+{% block content %}
+<section class="page-head">
+  <div>
+    <h1>Группы</h1>
+    <p class="muted">Активные и архивные группы, старосты и состояние расписания.</p>
+  </div>
+  <a class="btn btn-primary btn-sm" href="/admin/groups/new">Создать группу</a>
+</section>
+
+<section class="card">
+  <form method="get" action="/admin/groups" class="toolbar admin-filter">
+    <label class="field compact">
+      <span>Поиск</span>
+      <input name="q" value="{{ q }}" placeholder="Код, название, вуз" autocomplete="off">
+    </label>
+    <label class="field compact">
+      <span>Показать</span>
+      <select name="show">
+        <option value="active" {{ 'selected' if show == 'active' }}>Активные</option>
+        <option value="archived" {{ 'selected' if show == 'archived' }}>Архив</option>
+        <option value="all" {{ 'selected' if show == 'all' }}>Все</option>
+      </select>
+    </label>
+    <button class="btn btn-sm" type="submit">Найти</button>
+  </form>
+</section>
+
+<section class="card">
+  {% if rows %}
+    <div class="table-wrap">
+      <table class="table">
+        <thead>
+          <tr>
+            <th>Код</th>
+            <th>Название</th>
+            <th>Семестр</th>
+            <th>Староста</th>
+            <th>Участников</th>
+            <th>Расписание</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in rows %}
+            <tr>
+              <td>
+                <a class="admin-strong" href="/admin/groups/{{ row.group.id }}">{{ row.group.code }}</a>
+                {% if row.group.is_archived %}<span class="badge muted">архив</span>{% endif %}
+                {% if row.pending %}<span class="badge info">заявок: {{ row.pending }}</span>{% endif %}
+              </td>
+              <td>
+                {{ row.group.name }}
+                <div class="muted small">{{ row.group.university }}</div>
+              </td>
+              <td>{{ row.group.current_term }}</td>
+              <td>
+                {% if row.heads %}
+                  {{ row.heads|map(attribute='full_name')|join(', ') }}
+                {% else %}
+                  <span class="badge bad">нет</span>
+                {% endif %}
+              </td>
+              <td>{{ row.members }}</td>
+              <td>
+                {% if row.snapshot %}
+                  <span class="badge {{ 'bad' if row.snapshot.status == 'error' else 'ok' }}">
+                    {{ 'ошибка' if row.snapshot.status == 'error' else 'есть' }}
+                  </span>
+                  <div class="muted small">{{ row.snapshot.fetched_at|dt }}</div>
+                {% else %}
+                  <span class="badge muted">нет</span>
+                {% endif %}
+              </td>
+              <td>
+                <div class="admin-row-actions">
+                  <a class="btn btn-ghost btn-sm" href="/admin/groups/{{ row.group.id }}">Открыть</a>
+                  {% if not row.group.is_archived %}
+                    <form method="post" action="/admin/groups/{{ row.group.id }}/sync">
+                      <input type="hidden" name="term" value="{{ row.group.current_term }}">
+                      <button class="btn btn-ghost btn-sm" type="submit">Синхр.</button>
+                    </form>
+                    <form method="post" action="/admin/groups/{{ row.group.id }}/archive"
+                          onsubmit="return confirm('Отправить группу {{ row.group.code }} в архив? Участники перестанут её видеть.');">
+                      <button class="btn btn-ghost btn-sm" type="submit">В архив</button>
+                    </form>
+                  {% else %}
+                    <form method="post" action="/admin/groups/{{ row.group.id }}/unarchive">
+                      <button class="btn btn-ghost btn-sm" type="submit">Разархивировать</button>
+                    </form>
+                  {% endif %}
+                </div>
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <p class="empty">Группы не найдены. Создайте первую.</p>
+  {% endif %}
+</section>
+{% endblock %}

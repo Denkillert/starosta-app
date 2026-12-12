@@ -144,6 +144,21 @@ class PaidEntry:
     kind: str
     hours: int
 
+
+@dataclass(slots=True)
+class AbsenceEntry:
+    """Один пропуск студента: когда, какая пара и сколько часов."""
+
+    day: date
+    subject: str
+    teacher: str
+    kind: str
+    start_time: time
+    end_time: time
+    status: str
+    hours: int
+    comment: str | None = None
+
 @dataclass(slots=True)
 class MonthData:
     year: int
@@ -835,6 +850,94 @@ def summary(
         item.present = max(0, total - item.absent - item.excused)
 
     return list(stats.values())
+
+def hour_warnings(
+    students: list[MonthStudent], threshold: int
+) -> list[MonthStudent]:
+    """Студенты, у которых неуважительных часов не меньше порога.
+
+    Сортировка: сначала самые большие пропуски, затем по алфавиту.
+    """
+    if threshold <= 0:
+        return []
+    risky = [item for item in students if item.absent_hours >= threshold]
+    return sorted(
+        risky,
+        key=lambda item: (-item.absent_hours, name_sort_key(item.member.full_name)),
+    )
+
+
+def member_absences(
+    db: Session,
+    group_id: int,
+    member_id: int,
+    date_from: date,
+    date_to: date,
+    *,
+    limit: int | None = None,
+) -> list[AbsenceEntry]:
+    """Пропуски одного студента с датой, предметом и числом часов.
+
+    Учитываются только пары его подгруппы и предметы, которые не исключены
+    из учёта. Уважительные пропуски тоже показываем — студенту полезно
+    видеть, какие пропуски уже закрыты документом.
+    """
+    member = db.get(Membership, member_id)
+    if member is None or member.group_id != group_id:
+        return []
+
+    rules = exclusion_rules(db, group_id)
+    rows = db.execute(
+        select(LessonOccurrence, Lesson, Subject, Attendance)
+        .join(Lesson, LessonOccurrence.lesson_id == Lesson.id)
+        .join(Subject, Lesson.subject_id == Subject.id)
+        .join(
+            Attendance,
+            and_(
+                Attendance.occurrence_id == LessonOccurrence.id,
+                Attendance.member_id == member_id,
+            ),
+        )
+        .where(
+            LessonOccurrence.group_id == group_id,
+            LessonOccurrence.date >= date_from,
+            LessonOccurrence.date <= date_to,
+            LessonOccurrence.status != OccurrenceStatus.CANCELLED,
+            Attendance.status.in_(
+                (AttendanceStatus.ABSENT, AttendanceStatus.EXCUSED)
+            ),
+        )
+        .order_by(
+            LessonOccurrence.date.desc(),
+            LessonOccurrence.start_time_override.desc(),
+            Lesson.start_time.desc(),
+            LessonOccurrence.id.desc(),
+        )
+    ).all()
+
+    result: list[AbsenceEntry] = []
+    for occurrence, lesson, subject, attendance in rows:
+        if lesson_is_excluded(lesson, rules):
+            continue
+        if not lesson_fits_member(lesson.subgroup, member.subgroup):
+            continue
+        result.append(
+            AbsenceEntry(
+                day=occurrence.date,
+                subject=subject.name,
+                teacher=lesson.teacher,
+                kind=lesson.kind,
+                start_time=occurrence.start_time,
+                end_time=occurrence.end_time,
+                status=attendance.status,
+                hours=HOURS_PER_LESSON,
+                comment=attendance.comment,
+            )
+        )
+        if limit is not None and len(result) >= limit:
+            break
+    return result
+
 
 def totals(stats: list[StudentStats]) -> dict[str, int]:
     result = {

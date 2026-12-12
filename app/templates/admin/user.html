@@ -1,0 +1,85 @@
+{% extends "admin/base.html" %}
+{% block title %}{{ target.full_name }}{% endblock %}
+{% block content %}
+<section class="page-head">
+  <div>
+    <h1>{{ target.full_name }}</h1>
+    <p class="muted">
+      {% if target.username %}@{{ target.username }} · {% endif %}
+      Telegram {{ target.telegram_id or '—' }}
+    </p>
+  </div>
+  <a class="btn btn-ghost btn-sm" href="/admin/users">К списку</a>
+</section>
+
+<section class="card">
+  <div class="card-head">
+    <h2 class="card-title">Права</h2>
+    {% if target.is_superuser %}<span class="badge ok">администратор</span>{% else %}<span class="badge muted">пользователь</span>{% endif %}
+  </div>
+  {% if target.is_superuser and data.is_env_admin %}
+    <p class="muted small">
+      Это постоянный админ из <span class="mono">ADMIN_TELEGRAM_IDS</span>.
+      Снять права можно только через .env и перезапуск.
+    </p>
+  {% elif target.is_superuser %}
+    <form method="post" action="/admin/users/{{ target.id }}/revoke"
+          onsubmit="return confirm('Снять права администратора?');">
+      <button class="btn btn-danger btn-sm" type="submit">Снять права администратора</button>
+    </form>
+  {% else %}
+    <form method="post" action="/admin/users/{{ target.id }}/grant">
+      <button class="btn btn-sm" type="submit">Выдать права администратора</button>
+    </form>
+  {% endif %}
+</section>
+
+<section class="card">
+  <div class="card-head"><h2 class="card-title">Группы</h2></div>
+  {% if data.memberships %}
+    <div class="table-wrap">
+      <table class="table">
+        <thead><tr><th>Группа</th><th>Роль</th><th>Статус</th><th>ФИО в группе</th></tr></thead>
+        <tbody>
+          {% for membership in data.memberships %}
+            <tr>
+              <td>
+                {% if membership.group %}
+                  <a href="/admin/groups/{{ membership.group.id }}">{{ membership.group.code }}</a>
+                {% else %}—{% endif %}
+              </td>
+              <td>{{ Role.LABELS.get(membership.role, membership.role) }}</td>
+              <td>{{ MemberStatus.LABELS.get(membership.status, membership.status) }}</td>
+              <td>{{ membership.full_name }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <p class="empty">Пользователь не состоит в группах.</p>
+  {% endif %}
+</section>
+
+<section class="card">
+  <div class="card-head"><h2 class="card-title">Последние действия</h2></div>
+  {% if data.audit %}
+    <div class="table-wrap">
+      <table class="table">
+        <thead><tr><th>Когда</th><th>Группа</th><th>Действие</th></tr></thead>
+        <tbody>
+          {% for entry in data.audit %}
+            <tr>
+              <td class="nowrap">{{ entry.log.created_at|dt }}</td>
+              <td>{{ entry.group_code or '—' }}</td>
+              <td>{{ action_label(entry.log.action) }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <p class="empty">Действий пока нет.</p>
+  {% endif %}
+</section>
+{% endblock %}

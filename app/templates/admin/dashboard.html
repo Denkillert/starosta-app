@@ -1,0 +1,103 @@
+{% extends "admin/base.html" %}
+{% block title %}Обзор{% endblock %}
+{% block content %}
+<section class="page-head">
+  <div>
+    <h1>Админ-панель</h1>
+    <p class="muted">Группы, пользователи, расписание и системные действия.</p>
+  </div>
+  <a class="btn btn-primary btn-sm" href="/admin/groups/new">Создать группу</a>
+</section>
+
+<section class="stat-grid admin-stats">
+  <div class="card stat">
+    <div class="stat-value">{{ data.groups_active }}</div>
+    <div class="stat-label">активных групп</div>
+  </div>
+  <div class="card stat">
+    <div class="stat-value">{{ data.users_total }}</div>
+    <div class="stat-label">пользователей</div>
+  </div>
+  <div class="card stat">
+    <div class="stat-value">{{ data.students }}</div>
+    <div class="stat-label">студентов</div>
+  </div>
+  <div class="card stat">
+    <div class="stat-value">{{ data.staff }}</div>
+    <div class="stat-label">старост и замов</div>
+  </div>
+  <div class="card stat">
+    <div class="stat-value">{{ data.documents }}</div>
+    <div class="stat-label">действующих документов</div>
+  </div>
+  <div class="card stat">
+    <div class="stat-value">
+      {% if data.attendance.percent is not none %}{{ data.attendance.percent }}%{% else %}—{% endif %}
+    </div>
+    <div class="stat-label">посещаемость за {{ data.attendance.month }}</div>
+  </div>
+</section>
+
+{% if data.groups_archived %}
+  <p class="muted small">В архиве: {{ data.groups_archived }}.</p>
+{% endif %}
+
+<section class="card">
+  <div class="card-head">
+    <h2 class="card-title">Требует внимания</h2>
+    <span class="badge {{ 'warn' if data.attention else 'ok' }}">{{ data.attention|length }}</span>
+  </div>
+  {% if data.attention %}
+    <div class="admin-attention">
+      {% for item in data.attention %}
+        <a class="admin-attention-row" href="/admin/groups/{{ item.group.id }}">
+          <span class="admin-attention-code">{{ item.group.code }}</span>
+          <span class="muted">{{ item.reasons|join(' · ') }}</span>
+        </a>
+      {% endfor %}
+    </div>
+  {% else %}
+    <p class="empty">Всё в порядке: у групп есть старосты и свежее расписание.</p>
+  {% endif %}
+</section>
+
+<section class="card">
+  <div class="card-head">
+    <h2 class="card-title">Последние действия</h2>
+    <a class="btn btn-ghost btn-sm" href="/admin/audit">Весь журнал</a>
+  </div>
+  {% if data.audit %}
+    <div class="table-wrap">
+      <table class="table">
+        <thead>
+          <tr><th>Когда</th><th>Кто</th><th>Группа</th><th>Действие</th></tr>
+        </thead>
+        <tbody>
+          {% for entry in data.audit %}
+            <tr>
+              <td class="nowrap">{{ entry.log.created_at|dt }}</td>
+              <td>{{ entry.actor_name or entry.actor_username or '—' }}</td>
+              <td>{{ entry.group_code or '—' }}</td>
+              <td>{{ action_label(entry.log.action) }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <p class="empty">Записей пока нет.</p>
+  {% endif %}
+</section>
+
+<section class="card">
+  <div class="card-head">
+    <h2 class="card-title">Система</h2>
+    <a class="btn btn-ghost btn-sm" href="/admin/system">Подробнее</a>
+  </div>
+  <div class="admin-kv">
+    <span>Адрес приложения</span><b class="mono">{{ settings.web_url }}</b>
+    <span>Mini App</span><b>{{ 'включён' if settings.web_app_enabled else 'выключен' }}</b>
+    <span>Планировщик</span><b>{{ 'включён' if settings.scheduler_enabled else 'выключен' }}</b>
+  </div>
+</section>
+{% endblock %}

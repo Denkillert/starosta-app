@@ -1,0 +1,58 @@
+{% extends "admin/base.html" %}
+{% block title %}Новая группа{% endblock %}
+{% block content %}
+<section class="page-head">
+  <div>
+    <h1>Новая группа</h1>
+    <p class="muted">После создания появится одноразовая ссылка для старосты.</p>
+  </div>
+  <a class="btn btn-ghost btn-sm" href="/admin/groups">К списку</a>
+</section>
+
+<section class="card">
+  <form method="post" action="/admin/groups/new" class="stack">
+    <div class="form-row">
+      <label class="field">
+        <span>Номер группы</span>
+        <input name="code" placeholder="24ИТ-2" required maxlength="32" autocomplete="off">
+      </label>
+      <label class="field">
+        <span>Название</span>
+        <input name="name" placeholder="Информационные технологии" maxlength="160">
+      </label>
+    </div>
+    <div class="form-row">
+      <label class="field">
+        <span>Вуз</span>
+        <input name="university" value="ПолесГУ" maxlength="160">
+      </label>
+      <label class="field">
+        <span>Текущий семестр</span>
+        <select name="current_term">
+          <option value="1">1</option>
+          <option value="2">2</option>
+        </select>
+      </label>
+    </div>
+    <label class="field">
+      <span>Telegram ID старосты (необязательно)</span>
+      <input name="head_telegram_id" inputmode="numeric" placeholder="1376977967" autocomplete="off">
+      <small class="muted">
+        Если человек уже открывал бота, он сразу станет старостой. Если нет —
+        оставьте поле пустым и отправьте ему ссылку из карточки группы.
+      </small>
+    </label>
+    <button class="btn btn-primary" type="submit">Создать группу</button>
+  </form>
+</section>
+
+<section class="card note">
+  <h2 class="card-title">Как это работает</h2>
+  <p class="small">
+    Группа создаётся без старосты. Одноразовая ссылка
+    <span class="mono">https://t.me/&lt;бот&gt;?start=&lt;код&gt;</span>
+    делает старостой первого, кто её откроет. Обычный код приглашения даёт
+    студенту роль «студент» и заявку на проверку.
+  </p>
+</section>
+{% endblock %}

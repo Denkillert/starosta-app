@@ -1,0 +1,72 @@
+{% extends "admin/base.html" %}
+{% block title %}Система{% endblock %}
+{% block content %}
+<section class="page-head">
+  <div>
+    <h1>Система</h1>
+    <p class="muted">Планировщик, туннель, база и резервные копии.</p>
+  </div>
+  <a class="btn btn-ghost btn-sm" href="/admin/system/backup.db">Скачать базу</a>
+</section>
+
+<section class="card">
+  <div class="card-head"><h2 class="card-title">Планировщик</h2></div>
+  <div class="admin-kv">
+    <span>Состояние</span>
+    <b>{{ 'включён' if data.scheduler.enabled else 'выключен' }}{% if data.scheduler.running %} · выполняется{% endif %}</b>
+    <span>Интервал</span><b>{{ data.scheduler.interval_minutes }} мин</b>
+    <span>Последний проход</span><b>{{ data.scheduler.last_finished_local or '—' }}</b>
+    <span>Последняя ошибка</span><b>{{ data.scheduler.last_error or '—' }}</b>
+  </div>
+  <form method="post" action="/admin/system/sync-all" class="toolbar">
+    <label class="field compact">
+      <span>Семестр</span>
+      <select name="term">
+        <option value="0">Оба / по расписанию</option>
+        <option value="1">1</option>
+        <option value="2">2</option>
+      </select>
+    </label>
+    <button class="btn btn-sm" type="submit">Синхронизировать все расписания</button>
+  </form>
+  <p class="muted small">Синхронизация идёт в фоне с паузами между запросами к сайту вуза.</p>
+</section>
+
+<section class="card">
+  <div class="card-head"><h2 class="card-title">Туннель и Mini App</h2></div>
+  <div class="admin-kv">
+    <span>Адрес</span><b class="mono">{{ data.web_url }}</b>
+    <span>Mini App</span><b>{{ 'включён' if data.web_app_enabled else 'выключен' }}</b>
+    <span>Dev-режим</span><b>{{ 'да' if data.dev_mode else 'нет' }}</b>
+    <span>BOT_TOKEN</span><b>{{ 'задан' if data.bot_token_set else 'не задан' }}</b>
+  </div>
+  <p class="muted small">
+    Токены и пароли здесь не показываются. Если адрес туннеля изменился,
+    бот обновит кнопку меню сам.
+  </p>
+</section>
+
+<section class="card">
+  <div class="card-head"><h2 class="card-title">База данных</h2></div>
+  <div class="admin-kv">
+    <span>Файл</span><b class="mono small">{{ data.database_path or 'не файловая SQLite' }}</b>
+    <span>Размер</span>
+    <b>{% if data.database_size is not none %}{{ (data.database_size / 1024 / 1024)|round(2) }} МБ{% else %}—{% endif %}</b>
+    <span>Последняя синхронизация</span><b>{{ data.latest_sync.fetched_at|dt if data.latest_sync else '—' }}</b>
+  </div>
+  <div class="admin-counts">
+    {% for name, count in data.counts.items() %}
+      <div class="admin-count"><b>{{ count }}</b><span>{{ name }}</span></div>
+    {% endfor %}
+  </div>
+</section>
+
+<section class="card">
+  <div class="card-head"><h2 class="card-title">Постоянные администраторы</h2></div>
+  <p class="muted small">
+    Эти Telegram ID заданы в <span class="mono">ADMIN_TELEGRAM_IDS</span> и не
+    снимаются из панели.
+  </p>
+  <p class="mono">{{ data.admin_ids|join(', ') or '—' }}</p>
+</section>
+{% endblock %}

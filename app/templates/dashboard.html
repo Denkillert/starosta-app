@@ -88,6 +88,90 @@
   {% endif %}
 </section>
 
+{% if ctx.is_staff and hour_warnings %}
+  <section class="card callout warning-card">
+    <div class="card-head">
+      <h2 class="card-title">Пропущено {{ warning_hours }}+ часов</h2>
+      <span class="badge bad">{{ hour_warnings|length }}</span>
+    </div>
+    <p class="muted small">
+      Неуважительные пропуски за {{ month_start|date_short }} — {{ today|date_short }}.
+      Стоит связаться со студентом и уточнить причину.
+    </p>
+    <div class="list">
+      {% for item in hour_warnings %}
+        <a class="list-item" href="{{ url_with('/reports', group=ctx.group.id) }}">
+          <span>
+            <span class="list-title">{{ item.member.full_name }}</span>
+            <span class="muted small"> · без уважительной причины</span>
+          </span>
+          <span class="badge bad">{{ item.absent_hours }} ч</span>
+        </a>
+      {% endfor %}
+    </div>
+  </section>
+{% endif %}
+
+{% if my_warning %}
+  <section class="card callout warning-card">
+    <div class="card-head">
+      <h2 class="card-title">Много пропусков</h2>
+      <span class="badge bad">{{ my_hours.absent_hours }} ч</span>
+    </div>
+    <p>
+      За этот месяц набралось {{ my_hours.absent_hours }} ч без уважительной
+      причины — это не меньше {{ warning_hours }} часов. Если причина
+      уважительная, передайте документ старосте: пропуски пересчитают.
+    </p>
+  </section>
+{% endif %}
+
+{% if not ctx.is_staff %}
+  <section class="card">
+    <div class="card-head">
+      <h2 class="card-title">Мои пропуски</h2>
+      <span class="muted small">{{ month_start|date_short }} — {{ today|date_short }}</span>
+    </div>
+    {% if my_absences %}
+      {% if my_hours %}
+        <p class="muted small">
+          За месяц: без уважительной причины {{ my_hours.absent_hours }} ч,
+          по уважительной {{ my_hours.excused_hours }} ч.
+        </p>
+      {% endif %}
+      <div class="list">
+        {% for entry in my_absences %}
+          <div class="list-item absence-item">
+            <div>
+              <div class="list-title">{{ entry.subject }}</div>
+              <div class="muted small">
+                {{ entry.day|date_short }} · {{ entry.start_time|hm }}–{{ entry.end_time|hm }}
+                {% if entry.kind %} · {{ entry.kind }}{% endif %}
+                {% if entry.teacher %} · {{ entry.teacher }}{% endif %}
+              </div>
+            </div>
+            <div class="absence-side">
+              <span class="badge {{ entry.status|status_class }}">{{ entry.status|status_label }}</span>
+              <span class="small {{ 'bad' if entry.status == 'absent' else 'ok' }}">{{ entry.hours }} ч</span>
+            </div>
+          </div>
+        {% endfor %}
+      </div>
+      {% if my_absences_more %}
+        <p class="muted small center">
+          И ещё {{ my_absences_more }}. Все пропуски — в
+          <a href="/stats?group={{ ctx.group.id }}&from={{ month_start|iso }}&to={{ today|iso }}">статистике</a>.
+        </p>
+      {% endif %}
+    {% else %}
+      <div class="empty">За этот месяц пропусков нет.</div>
+    {% endif %}
+    <a class="btn btn-ghost btn-sm" href="/stats?group={{ ctx.group.id }}&from={{ month_start|iso }}&to={{ today|iso }}">
+      Вся статистика
+    </a>
+  </section>
+{% endif %}
+
 <section class="quick-grid">
   <a class="quick card" href="{{ url_with('/journal', group=ctx.group.id, date=today|iso) }}">
     <span class="quick-icon">✓</span><span>Журнал</span>

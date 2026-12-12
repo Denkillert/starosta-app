@@ -45,6 +45,53 @@
 </section>
 
 {% if not ctx.is_staff %}
+  {% if personal_warning %}
+    <section class="card callout warning-card">
+      <div class="card-head">
+        <h2 class="card-title">Много пропусков</h2>
+        <span class="badge bad">{{ personal_absent_hours }} ч</span>
+      </div>
+      <p>
+        За выбранный период — {{ personal_absent_hours }} ч без уважительной
+        причины. Это не меньше {{ warning_hours }} часов. Если причина
+        уважительная, передайте документ старосте.
+      </p>
+    </section>
+  {% endif %}
+
+  <section class="card">
+    <div class="card-head">
+      <h2 class="card-title">Мои пропуски</h2>
+      <span class="muted small">
+        без уваж. {{ personal_absent_hours }} ч · уваж. {{ personal_excused_hours }} ч
+      </span>
+    </div>
+    {% if absences %}
+      <div class="list">
+        {% for entry in absences %}
+          <div class="list-item absence-item">
+            <div>
+              <div class="list-title">{{ entry.subject }}</div>
+              <div class="muted small">
+                {{ entry.day|date_short }} · {{ entry.start_time|hm }}–{{ entry.end_time|hm }}
+                {% if entry.kind %} · {{ entry.kind }}{% endif %}
+                {% if entry.teacher %} · {{ entry.teacher }}{% endif %}
+              </div>
+            </div>
+            <div class="absence-side">
+              <span class="badge {{ entry.status|status_class }}">{{ entry.status|status_label }}</span>
+              <span class="small {{ 'bad' if entry.status == 'absent' else 'ok' }}">{{ entry.hours }} ч</span>
+            </div>
+          </div>
+        {% endfor %}
+      </div>
+    {% else %}
+      <div class="empty">За выбранный период пропусков нет.</div>
+    {% endif %}
+  </section>
+{% endif %}
+
+{% if not ctx.is_staff %}
   <p class="muted small center">
     Здесь только ваши пары: сколько пропущено без уважительной причины и
     сколько пропусков подтверждено документом.

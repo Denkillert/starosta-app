@@ -1,0 +1,30 @@
+.git
+.gitignore
+.venv
+__pycache__
+*.py[cod]
+.pytest_cache
+.ruff_cache
+.mypy_cache
+.idea
+.vscode
+
+# Данные и секреты в образ не попадают: база живёт на Volume, секреты — в Fly.
+data
+*.db
+*.sqlite3
+.env
+.env.*
+!.env.example
+
+# Локальный запуск на Windows и служебные каталоги.
+tests
+docs
+deploy
+tools
+start.bat
+stop.bat
+auto-start.ps1
+README.md
+requirements-dev.txt
+pyproject.toml

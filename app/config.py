@@ -58,6 +58,8 @@ class Settings(BaseSettings):
     # Учебные часы в одной паре и стоимость платной отработки за пару.
     academic_hours_per_lesson: int = 2
     paid_lesson_rate: float = 18.47
+    # Порог предупреждения: сколько неуважительных часов за месяц допустимо.
+    absence_warning_hours: int = 6
 
     # Секрет для подписи cookie-сессии. Если пуст, используется BOT_TOKEN.
     session_secret: str = ""

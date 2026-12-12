@@ -169,6 +169,100 @@ def test_cancelled_occurrence_cannot_be_marked(db, seeded):
         )
 
 
+def test_member_absences_show_dates_and_hours(db, seeded):
+    occurrences = [
+        occurrence
+        for occurrence in _occurrences(db, seeded["group_id"])
+        if occurrence.status == OccurrenceStatus.SCHEDULED
+    ][:3]
+    member = db.get(Membership, seeded["members"][0])
+    other = db.get(Membership, seeded["members"][1])
+    user = db.get(User, seeded["user_id"])
+    assert member is not None and other is not None and user is not None
+
+    statuses = [
+        AttendanceStatus.ABSENT,
+        AttendanceStatus.ABSENT,
+        AttendanceStatus.EXCUSED,
+    ]
+    for occurrence, status in zip(occurrences, statuses, strict=True):
+        attendance_service.mark(
+            db, occurrence=occurrence, member=member, status=status, actor=user
+        )
+
+    entries = attendance_service.member_absences(
+        db,
+        seeded["group_id"],
+        member.id,
+        occurrences[0].date,
+        occurrences[-1].date,
+    )
+    assert len(entries) == 3
+    assert {entry.status for entry in entries} == {
+        AttendanceStatus.ABSENT,
+        AttendanceStatus.EXCUSED,
+    }
+    assert all(entry.hours == attendance_service.HOURS_PER_LESSON for entry in entries)
+    assert all(entry.subject for entry in entries)
+    # Сначала свежие пропуски.
+    assert [entry.day for entry in entries] == sorted(
+        (entry.day for entry in entries), reverse=True
+    )
+
+    foreign = attendance_service.member_absences(
+        db,
+        seeded["group_id"],
+        other.id,
+        occurrences[0].date,
+        occurrences[-1].date,
+    )
+    assert foreign == []
+
+
+def test_hour_warnings_use_month_matrix(db, seeded):
+    occurrences = [
+        occurrence
+        for occurrence in _occurrences(db, seeded["group_id"])
+        if occurrence.status == OccurrenceStatus.SCHEDULED
+    ]
+    first = occurrences[0]
+    same_month = [
+        occurrence
+        for occurrence in occurrences
+        if (occurrence.date.year, occurrence.date.month)
+        == (first.date.year, first.date.month)
+    ]
+    assert len(same_month) >= 3
+
+    member = db.get(Membership, seeded["members"][0])
+    user = db.get(User, seeded["user_id"])
+    assert member is not None and user is not None
+    for occurrence in same_month[:3]:
+        attendance_service.mark(
+            db,
+            occurrence=occurrence,
+            member=member,
+            status=AttendanceStatus.ABSENT,
+            actor=user,
+        )
+
+    matrix = attendance_service.month_matrix(
+        db, seeded["group_id"], first.date.year, first.date.month
+    )
+    risky = attendance_service.hour_warnings(
+        matrix.students, attendance_service.HOURS_PER_LESSON * 3
+    )
+    assert [item.member.id for item in risky] == [member.id]
+    assert risky[0].absent_hours == attendance_service.HOURS_PER_LESSON * 3
+
+    assert (
+        attendance_service.hour_warnings(
+            matrix.students, attendance_service.HOURS_PER_LESSON * 3 + 1
+        )
+        == []
+    )
+
+
 def test_subject_summary_returns_subjects(db, seeded):
     occurrences = _occurrences(db, seeded["group_id"])
     first, last = occurrences[0], occurrences[-1]

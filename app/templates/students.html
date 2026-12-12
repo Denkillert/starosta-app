@@ -135,6 +135,26 @@
   </section>
 {% endif %}
 
+{% if ctx.is_staff %}
+  <section class="card">
+    <h2 class="card-title">Импорт студентов из Excel</h2>
+    <p class="muted small">
+      Файл <b>.xlsx</b> с колонками «ФИО», «Подгруппа» и «Форма (Б/П)».
+      Подгруппа и форма необязательны. Студенты с таким же ФИО не дублируются:
+      им обновятся подгруппа и форма обучения. Порядок строк и лишние колонки
+      не важны.
+    </p>
+    <form method="post" action="/actions/students/import" enctype="multipart/form-data" class="stack">
+      <input type="hidden" name="group" value="{{ ctx.group.id }}">
+      <label class="field">
+        <span>Файл списка</span>
+        <input type="file" name="file" accept=".xlsx" required>
+      </label>
+      <button class="btn btn-primary" type="submit">Импортировать</button>
+    </form>
+  </section>
+{% endif %}
+
 {% if ctx.is_staff and subject_groups %}
   <section class="card" id="subjects">
     <div class="card-head">

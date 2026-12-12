@@ -20,6 +20,24 @@
   </div>
 </section>
 
+{% if hour_warnings %}
+  <section class="card callout warning-card">
+    <div class="card-head">
+      <h2 class="card-title">Пропущено {{ warning_hours }}+ часов</h2>
+      <span class="badge bad">{{ hour_warnings|length }}</span>
+    </div>
+    <p class="muted small">
+      Неуважительные пропуски за {{ report.month_name|lower }}. Стоит уточнить
+      причину и напомнить про отработку.
+    </p>
+    <div class="chips">
+      {% for item in hour_warnings %}
+        <span class="chip bad">{{ item.member.full_name }} · {{ item.absent_hours }} ч</span>
+      {% endfor %}
+    </div>
+  </section>
+{% endif %}
+
 <section class="report-grid">
   <article class="card report-card">
     <div class="report-head">
@@ -108,7 +126,10 @@
               <td>{{ item.member.funding|funding_short }}</td>
               <td>{{ item.total_hours }}</td>
               <td class="ok">{{ item.excused_hours }}</td>
-              <td class="bad">{{ item.absent_hours }}</td>
+              <td class="bad">
+                {{ item.absent_hours }}
+                {% if item.absent_hours >= warning_hours %}<span class="badge bad">{{ warning_hours }}+</span>{% endif %}
+              </td>
             </tr>
           {% endfor %}
         </tbody>
